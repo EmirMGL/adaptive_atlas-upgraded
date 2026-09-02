@@ -1,0 +1,252 @@
+"""Setup 1/2 registration and persistent data-model tests using a BPY stub."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from types import ModuleType, SimpleNamespace
+import unittest
+
+from adaptive_atlas.core.constants import available_requested_resolutions
+
+
+class _FakeProperty:
+    def __init__(self, **kwargs):
+        self.default = kwargs.get("default")
+        self.update = kwargs.get("update")
+        self.pointer_type = kwargs.get("type")
+        self.storage_key = f"_fake_property_{id(self)}"
+
+    def __get__(self, instance, _owner):
+        if instance is None:
+            return self
+        if self.storage_key not in instance.__dict__:
+            if self.pointer_type is not None:
+                value = self.pointer_type()
+                value.id_data = instance
+            else:
+                value = self.default
+            instance.__dict__[self.storage_key] = value
+        return instance.__dict__[self.storage_key]
+
+    def __set__(self, instance, value):
+        instance.__dict__[self.storage_key] = value
+        if self.update is not None:
+            self.update(instance, None)
+
+
+def _property_factory(**kwargs):
+    return _FakeProperty(**kwargs)
+
+
+class _PropertyGroup:
+    pass
+
+
+class _Operator:
+    pass
+
+
+class _Menu:
+    pass
+
+
+class _Panel:
+    pass
+
+
+class _Scene:
+    pass
+
+
+class _Object:
+    def __init__(self, name="Object", object_type="MESH"):
+        self.name = name
+        self.type = object_type
+
+
+class PropertyModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._original_modules = {
+            name: sys.modules.get(name)
+            for name in ("bpy", "bpy.props")
+        }
+
+        bpy = ModuleType("bpy")
+        bpy_props = ModuleType("bpy.props")
+        for property_name in (
+            "BoolProperty",
+            "EnumProperty",
+            "IntProperty",
+            "PointerProperty",
+            "StringProperty",
+        ):
+            setattr(bpy_props, property_name, _property_factory)
+
+        cls.registered = []
+
+        def register_class(class_type):
+            if class_type in cls.registered:
+                raise AssertionError(f"Duplicate registration: {class_type.__name__}")
+            for name, value in getattr(class_type, "__annotations__", {}).items():
+                if isinstance(value, _FakeProperty):
+                    setattr(class_type, name, value)
+            cls.registered.append(class_type)
+
+        def unregister_class(class_type):
+            if class_type not in cls.registered:
+                raise AssertionError(f"Class not registered: {class_type.__name__}")
+            cls.registered.remove(class_type)
+
+        bpy.types = SimpleNamespace(
+            PropertyGroup=_PropertyGroup,
+            Operator=_Operator,
+            Menu=_Menu,
+            Panel=_Panel,
+            Scene=_Scene,
+            Object=_Object,
+        )
+        bpy.utils = SimpleNamespace(
+            register_class=register_class,
+            unregister_class=unregister_class,
+        )
+        sys.modules["bpy"] = bpy
+        sys.modules["bpy.props"] = bpy_props
+
+        cls.extension = importlib.import_module("adaptive_atlas")
+        for module_name in (
+            "adaptive_atlas.properties",
+            "adaptive_atlas.operators.allocation",
+            "adaptive_atlas.operators",
+            "adaptive_atlas.ui",
+        ):
+            sys.modules.pop(module_name, None)
+        for attribute in ("properties", "operators", "ui"):
+            if hasattr(cls.extension, attribute):
+                delattr(cls.extension, attribute)
+
+    @classmethod
+    def tearDownClass(cls):
+        for module_name in (
+            "adaptive_atlas.properties",
+            "adaptive_atlas.operators.allocation",
+            "adaptive_atlas.operators",
+            "adaptive_atlas.ui",
+        ):
+            sys.modules.pop(module_name, None)
+        for attribute in ("properties", "operators", "ui"):
+            if hasattr(cls.extension, attribute):
+                delattr(cls.extension, attribute)
+        for module_name, original in cls._original_modules.items():
+            if original is None:
+                sys.modules.pop(module_name, None)
+            else:
+                sys.modules[module_name] = original
+
+    def tearDown(self):
+        if hasattr(_Object, "adaptive_atlas") or hasattr(_Scene, "adaptive_atlas"):
+            self.extension.unregister()
+
+    def test_registration_can_cycle_cleanly(self):
+        for _cycle in range(2):
+            self.extension.register()
+            registered_names = {class_type.__name__ for class_type in self.registered}
+            self.assertIn("ADAPTIVEATLAS_PT_main", registered_names)
+            self.assertTrue(hasattr(_Scene, "adaptive_atlas"))
+            self.assertTrue(hasattr(_Object, "adaptive_atlas"))
+            self.extension.unregister()
+            self.assertEqual([], self.registered)
+
+    def test_objects_hold_independent_allocation_data(self):
+        self.extension.register()
+        object_a = _Object("Object A")
+        object_b = _Object("Object B")
+
+        object_a.adaptive_atlas.enabled = True
+        object_a.adaptive_atlas.requested_resolution = 512
+        object_a.adaptive_atlas.locked = True
+        object_a.adaptive_atlas.assigned_x = 256
+        object_a.adaptive_atlas.assigned_y = 128
+        object_a.adaptive_atlas.assigned_width = 512
+        object_a.adaptive_atlas.assigned_height = 512
+
+        self.assertNotEqual("", object_a.adaptive_atlas.allocation_id)
+        self.assertEqual(512, object_a.adaptive_atlas.requested_resolution)
+        self.assertTrue(object_a.adaptive_atlas.locked)
+        self.assertEqual((256, 128, 512, 512), (
+            object_a.adaptive_atlas.assigned_x,
+            object_a.adaptive_atlas.assigned_y,
+            object_a.adaptive_atlas.assigned_width,
+            object_a.adaptive_atlas.assigned_height,
+        ))
+
+        self.assertFalse(object_b.adaptive_atlas.enabled)
+        self.assertEqual(0, object_b.adaptive_atlas.requested_resolution)
+        self.assertFalse(object_b.adaptive_atlas.locked)
+        self.assertEqual((-1, -1, 0, 0), (
+            object_b.adaptive_atlas.assigned_x,
+            object_b.adaptive_atlas.assigned_y,
+            object_b.adaptive_atlas.assigned_width,
+            object_b.adaptive_atlas.assigned_height,
+        ))
+
+        object_b.adaptive_atlas.enabled = True
+        self.assertNotEqual(
+            object_a.adaptive_atlas.allocation_id,
+            object_b.adaptive_atlas.allocation_id,
+        )
+
+    def test_requested_resolution_options_follow_project_limits(self):
+        self.assertEqual(
+            (64, 128, 256, 512),
+            available_requested_resolutions(512, 64),
+        )
+        self.assertEqual(
+            (32, 64, 128, 256, 512, 1024, 2048),
+            available_requested_resolutions(2048, 32),
+        )
+
+    def test_retrofit_properties_are_independent_and_persistent_structures(self):
+        self.extension.register()
+        scene = _Scene()
+        obj = _Object("Region Owner")
+
+        self.assertEqual(2048, scene.adaptive_atlas.atlas_size)
+        self.assertEqual(256, scene.adaptive_atlas.default_cell_size)
+        self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
+
+        scene.adaptive_atlas.default_cell_size = 512
+        self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
+        scene.adaptive_atlas.minimum_region_size = 64
+        self.assertEqual(512, scene.adaptive_atlas.default_cell_size)
+
+        scene.adaptive_atlas.region_state_json = '{"version":1}'
+        obj.adaptive_atlas.assigned_region_id = "region:r.0.3"
+        self.assertEqual('{"version":1}', scene.adaptive_atlas.region_state_json)
+        self.assertEqual(
+            "region:r.0.3",
+            obj.adaptive_atlas.assigned_region_id,
+        )
+
+    def test_invalid_setting_combination_is_reported_without_mutation(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.adaptive_atlas.default_cell_size = 1024
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        operator = operator_module.ADAPTIVEATLAS_OT_set_project_value()
+        reports = []
+        operator.report = lambda levels, message: reports.append((levels, message))
+        operator.setting = "ATLAS_SIZE"
+        operator.value = 512
+
+        result = operator.execute(SimpleNamespace(scene=scene))
+
+        self.assertEqual({"CANCELLED"}, result)
+        self.assertEqual(2048, scene.adaptive_atlas.atlas_size)
+        self.assertTrue(reports)
+        self.assertIn("Default cell size cannot exceed", reports[0][1])
+
+
+if __name__ == "__main__":
+    unittest.main()
