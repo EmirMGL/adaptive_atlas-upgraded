@@ -1,11 +1,25 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.1 retrofits the proven 0.2.0 allocator with a persistent,
-interactive-region hierarchy for the future Atlas Editor.
+atlases. Version 0.2.2 adds a non-visual Blender region bridge over the stable
+0.2.1 allocator and persistent hierarchy.
 
 No visual atlas editor, UV processing, material processing, image creation,
 baking, atlas material, or optimized mesh output is included in this release.
+
+## 0.2.2 Blender region bridge
+
+- Immutable region snapshots expose the Default Cell overview frontier,
+  direct child visibility, parents, children, owner UUIDs, structural state,
+  propagated status, and artist-facing breadcrumb paths.
+- UUID lookup resolves uniquely to mesh objects in the current Scene, and
+  object lookup resolves ownership through the canonical saved hierarchy.
+- Explicit split, merge, assignment/move, lock, unlock, and free actions
+  delegate to the existing allocator and commit only successful results.
+- Transient editor state stores region identifiers, status text, and a refresh
+  revision only; it contains no allocator nodes or Blender object pointers.
+- Querying never initializes, repairs, repacks, or otherwise mutates project or
+  object data. Invalid or mismatched saved state is reported non-destructively.
 
 ## Supported environment
 
@@ -94,7 +108,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.1.zip`.
+4. Select `adaptive_atlas-0.2.2.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
