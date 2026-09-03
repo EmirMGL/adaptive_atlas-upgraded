@@ -10,8 +10,10 @@ from ..core.constants import (
     available_requested_resolutions,
 )
 from ..core.allocator import HierarchicalAtlasAllocator
+from ..editor import reset_editor_state
 from ..utils.validation import validate_project_settings
 from .allocation import ALLOCATION_OPERATOR_CLASSES
+from .inspector import INSPECTOR_OPERATOR_CLASSES
 
 
 class ADAPTIVEATLAS_OT_set_project_value(bpy.types.Operator):
@@ -153,6 +155,7 @@ class ADAPTIVEATLAS_OT_initialize(bpy.types.Operator):
         )
         project.region_state_json = allocator.to_json()
         project.region_state_version = 1
+        reset_editor_state(context.scene)
         self.report(
             {"INFO"},
             (
@@ -170,6 +173,7 @@ _CLASSES = (
     ADAPTIVEATLAS_OT_set_object_resolution,
     ADAPTIVEATLAS_OT_initialize,
     *ALLOCATION_OPERATOR_CLASSES,
+    *INSPECTOR_OPERATOR_CLASSES,
 )
 
 

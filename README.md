@@ -1,11 +1,24 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.2 adds a non-visual Blender region bridge over the stable
-0.2.1 allocator and persistent hierarchy.
+atlases. Version 0.2.3 adds an ordinary-widget hierarchy inspector over the
+stable 0.2.2 Blender region bridge.
 
 No visual atlas editor, UV processing, material processing, image creation,
 baking, atlas material, or optimized mesh output is included in this release.
+
+## 0.2.3 region inspector
+
+- The Adaptive Atlas N-panel now shows the current visible hierarchy frontier
+  using ordinary Blender buttons rather than a custom-drawn canvas.
+- Stable-ID selection, Previous/Next, Enter, and Back are transient and never
+  modify the persistent hierarchy.
+- Selected-region details show size, position, structural state, owner, lock,
+  split state, and the internal region ID.
+- Explicit Split, Merge, Lock, Unlock, and Free buttons delegate to the 0.2.2
+  bridge and the existing transactional allocator.
+- `scripts/blender_acceptance_0_2_3.py` provides non-mutating Blender-side
+  verification with clear pass/fail output.
 
 ## 0.2.2 Blender region bridge
 
@@ -108,7 +121,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.2.zip`.
+4. Select `adaptive_atlas-0.2.3.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist

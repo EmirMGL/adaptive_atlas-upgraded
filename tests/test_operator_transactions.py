@@ -83,6 +83,7 @@ class OperatorTransactionTests(unittest.TestCase):
         bpy_props = ModuleType("bpy.props")
         bpy_props.EnumProperty = _fake_property
         bpy_props.IntProperty = _fake_property
+        bpy_props.StringProperty = _fake_property
         bpy.types = SimpleNamespace(Operator=_FakeOperator)
         sys.modules["bpy"] = bpy
         sys.modules["bpy.props"] = bpy_props

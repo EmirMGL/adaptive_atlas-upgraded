@@ -6,7 +6,11 @@ from copy import deepcopy
 from types import SimpleNamespace
 import unittest
 
-from adaptive_atlas.core.allocation_models import NodeState, RegionStatus
+from adaptive_atlas.core.allocation_models import (
+    AllocationRequest,
+    NodeState,
+    RegionStatus,
+)
 from adaptive_atlas.core.allocator import HierarchicalAtlasAllocator
 from adaptive_atlas.editor import BlenderRegionBridge, EditorState, RegionBridgeError
 
@@ -117,6 +121,56 @@ class BlenderRegionBridgeTests(unittest.TestCase):
         )
         self.assertEqual(project_before, scene.adaptive_atlas.__dict__)
         self.assertEqual(owner_before, owner.adaptive_atlas.__dict__)
+
+    def test_overview_stops_at_default_frontier_above_occupied_64_descendant(self):
+        allocator = HierarchicalAtlasAllocator(2048, 32, 256)
+        parent = allocator.find_region_by_geometry(0, 0, 256)
+        self.assertTrue(allocator.split_region(parent.region_id).success)
+        child_128 = allocator.get_children(parent.region_id)[0]
+        self.assertTrue(allocator.split_region(child_128.region_id).success)
+        child_64 = allocator.get_children(child_128.region_id)[0]
+        self.assertTrue(
+            allocator.reserve_region(child_64.region_id, "owner-64").success
+        )
+        scene = SimpleNamespace(
+            objects=[],
+            adaptive_atlas=_project(allocator),
+        )
+
+        overview = BlenderRegionBridge(scene).get_atlas_overview_regions()
+
+        self.assertEqual(64, len(overview))
+        self.assertTrue(all(region.size == 256 for region in overview))
+        self.assertEqual(
+            1,
+            sum(region.region_id == parent.region_id for region in overview),
+        )
+        descendant_ids = {
+            child_128.region_id,
+            child_64.region_id,
+        }
+        self.assertTrue(
+            descendant_ids.isdisjoint(region.region_id for region in overview)
+        )
+
+    def test_larger_allocation_is_one_spanning_overview_record(self):
+        allocator = HierarchicalAtlasAllocator(2048, 32, 256)
+        self.assertTrue(
+            allocator.allocate(AllocationRequest("owner-512", 512)).success
+        )
+        scene = SimpleNamespace(
+            objects=[],
+            adaptive_atlas=_project(allocator),
+        )
+
+        overview = BlenderRegionBridge(scene).get_atlas_overview_regions()
+
+        self.assertEqual(61, len(overview))
+        self.assertEqual(1, sum(region.size == 512 for region in overview))
+        self.assertEqual(
+            64,
+            sum((region.size // 256) ** 2 for region in overview),
+        )
 
     def test_controlled_actions_delegate_and_commit_only_on_success(self):
         allocator = HierarchicalAtlasAllocator(512, 32, 256)

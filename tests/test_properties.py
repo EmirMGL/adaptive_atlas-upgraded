@@ -44,7 +44,11 @@ class _PropertyGroup:
 
 
 class _Operator:
-    pass
+    def __init__(self):
+        self.reports = []
+
+    def report(self, levels, message):
+        self.reports.append((levels, message))
 
 
 class _Menu:
@@ -118,6 +122,7 @@ class PropertyModelTests(unittest.TestCase):
         for module_name in (
             "adaptive_atlas.properties",
             "adaptive_atlas.operators.allocation",
+            "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -131,6 +136,7 @@ class PropertyModelTests(unittest.TestCase):
         for module_name in (
             "adaptive_atlas.properties",
             "adaptive_atlas.operators.allocation",
+            "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -153,6 +159,12 @@ class PropertyModelTests(unittest.TestCase):
             self.extension.register()
             registered_names = {class_type.__name__ for class_type in self.registered}
             self.assertIn("ADAPTIVEATLAS_PT_main", registered_names)
+            for operator_name in (
+                "ADAPTIVEATLAS_OT_inspector_select_region",
+                "ADAPTIVEATLAS_OT_inspector_navigate",
+                "ADAPTIVEATLAS_OT_inspector_region_action",
+            ):
+                self.assertIn(operator_name, registered_names)
             self.assertTrue(hasattr(_Scene, "adaptive_atlas"))
             self.assertTrue(hasattr(_Object, "adaptive_atlas"))
             self.extension.unregister()
@@ -246,6 +258,49 @@ class PropertyModelTests(unittest.TestCase):
         self.assertEqual(2048, scene.adaptive_atlas.atlas_size)
         self.assertTrue(reports)
         self.assertIn("Default cell size cannot exceed", reports[0][1])
+
+    def test_inspector_operators_drive_bridge_and_persistent_hierarchy(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.objects = []
+        context = SimpleNamespace(scene=scene, object=None)
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        inspector_module = importlib.import_module(
+            "adaptive_atlas.operators.inspector"
+        )
+        editor_module = importlib.import_module("adaptive_atlas.editor")
+
+        initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
+        self.assertEqual({"FINISHED"}, initialize.execute(context))
+        controller = editor_module.RegionInspectorController(scene)
+        selected_256 = controller.snapshot().selected_region.region_id
+
+        split = inspector_module.ADAPTIVEATLAS_OT_inspector_region_action()
+        split.action = "SPLIT"
+        self.assertEqual({"FINISHED"}, split.execute(context))
+        self.assertEqual(
+            "SPLIT",
+            controller.snapshot().selected_region.structural_state.value,
+        )
+
+        enter = inspector_module.ADAPTIVEATLAS_OT_inspector_navigate()
+        enter.action = "ENTER"
+        self.assertEqual({"FINISHED"}, enter.execute(context))
+        self.assertEqual(selected_256, controller.state.view_region_id)
+        self.assertEqual(4, len(controller.snapshot().visible_regions))
+
+        back = inspector_module.ADAPTIVEATLAS_OT_inspector_navigate()
+        back.action = "BACK"
+        self.assertEqual({"FINISHED"}, back.execute(context))
+        self.assertEqual("", controller.state.view_region_id)
+
+        merge = inspector_module.ADAPTIVEATLAS_OT_inspector_region_action()
+        merge.action = "MERGE"
+        self.assertEqual({"FINISHED"}, merge.execute(context))
+        self.assertEqual(
+            "FREE",
+            controller.snapshot().selected_region.structural_state.value,
+        )
 
 
 if __name__ == "__main__":

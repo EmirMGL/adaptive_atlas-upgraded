@@ -2,12 +2,20 @@
 
 import bpy
 
+from ..core.allocation_models import NodeState, RegionStatus
 from ..core.constants import (
     ATLAS_SIZE_OPTIONS,
     AUTO_RESOLUTION,
     available_default_cell_sizes,
     available_minimum_cell_sizes,
     available_requested_resolutions,
+)
+from ..editor import (
+    BlenderRegionBridge,
+    RegionBridgeError,
+    RegionInspectorController,
+    clear_editor_states,
+    get_editor_state,
 )
 
 
@@ -18,6 +26,160 @@ def _draw_setting_operator(layout, *, label: str, setting: str, value: int) -> N
     )
     operator.setting = setting
     operator.value = value
+
+
+def _draw_region_inspector(layout, context) -> None:
+    box = layout.box()
+    box.label(text="Region Inspector")
+    project = context.scene.adaptive_atlas
+    if not project.region_state_json:
+        box.label(text="Initialize the atlas to inspect regions.", icon="INFO")
+        return
+
+    state = get_editor_state(context.scene)
+    try:
+        controller = RegionInspectorController(context.scene, state)
+        snapshot = controller.snapshot()
+        bridge = BlenderRegionBridge(context.scene)
+    except RegionBridgeError as error:
+        box.label(text=str(error), icon="ERROR")
+        return
+
+    breadcrumb = " > ".join(item.label for item in snapshot.breadcrumbs)
+    box.label(text=breadcrumb)
+
+    navigation = box.row(align=True)
+    previous = navigation.operator(
+        "adaptive_atlas.inspector_navigate",
+        text="Previous",
+        icon="TRIA_LEFT",
+    )
+    previous.action = "PREVIOUS"
+    navigation.label(
+        text=(
+            f"{snapshot.selected_index + 1} / {len(snapshot.visible_regions)}"
+            if snapshot.selected_region is not None
+            else "0 / 0"
+        )
+    )
+    following = navigation.operator(
+        "adaptive_atlas.inspector_navigate",
+        text="Next",
+        icon="TRIA_RIGHT",
+    )
+    following.action = "NEXT"
+    navigation.enabled = bool(snapshot.visible_regions)
+
+    region_grid = box.grid_flow(
+        row_major=True,
+        columns=2,
+        even_columns=True,
+        even_rows=False,
+        align=True,
+    )
+    for index, region in enumerate(snapshot.visible_regions, start=1):
+        select = region_grid.operator(
+            "adaptive_atlas.inspector_select_region",
+            text=f"{index}. {region.size} {region.structural_state.value}",
+            depress=(
+                snapshot.selected_region is not None
+                and region.region_id == snapshot.selected_region.region_id
+            ),
+        )
+        select.region_id = region.region_id
+
+    selected = snapshot.selected_region
+    if selected is None:
+        box.label(text="No visible region selected.", icon="INFO")
+        return
+
+    details = box.box()
+    details.label(text="Selected Region")
+    details.label(text=f"Size: {selected.size} x {selected.size} px")
+    details.label(text=f"Position: {selected.x}, {selected.y}")
+    details.label(text=f"State: {selected.structural_state.value}")
+    owner = bridge.resolve_uuid_to_object(selected.owner_uuid)
+    owner_name = (
+        owner.name
+        if owner is not None
+        else selected.owner_label or ("Unresolved" if selected.owner_uuid else "None")
+    )
+    details.label(text=f"Owner: {owner_name}")
+    details.label(text=f"Locked: {'Yes' if selected.locked else 'No'}")
+    details.label(
+        text=(
+            "Split: Yes"
+            if selected.structural_state is NodeState.SPLIT
+            else "Split: No"
+        )
+    )
+    details.label(text=f"Region ID: {selected.region_id}")
+
+    navigation_actions = box.row(align=True)
+    back_row = navigation_actions.row(align=True)
+    back_row.enabled = bool(state.view_region_id)
+    back = back_row.operator(
+        "adaptive_atlas.inspector_navigate",
+        text="Back",
+    )
+    back.action = "BACK"
+    enter_row = navigation_actions.row(align=True)
+    enter_row.enabled = selected.structural_state is NodeState.SPLIT
+    enter = enter_row.operator(
+        "adaptive_atlas.inspector_navigate",
+        text="Enter",
+    )
+    enter.action = "ENTER"
+
+    can_split = (
+        selected.structural_state is NodeState.FREE
+        and selected.is_leaf
+        and selected.size > project.minimum_region_size
+        and not selected.error_message
+    )
+    can_merge = (
+        selected.structural_state is NodeState.SPLIT
+        and selected.propagated_status is RegionStatus.FREE
+    )
+    action_row = box.row(align=True)
+    split_row = action_row.row(align=True)
+    split_row.enabled = can_split
+    split = split_row.operator(
+        "adaptive_atlas.inspector_region_action",
+        text="Split",
+    )
+    split.action = "SPLIT"
+    merge_row = action_row.row(align=True)
+    merge_row.enabled = can_merge
+    merge = merge_row.operator(
+        "adaptive_atlas.inspector_region_action",
+        text="Merge",
+    )
+    merge.action = "MERGE"
+
+    is_occupied = selected.structural_state is NodeState.OCCUPIED
+    allocation_row = box.row(align=True)
+    lock_row = allocation_row.row(align=True)
+    lock_row.enabled = is_occupied and not selected.locked
+    lock = lock_row.operator(
+        "adaptive_atlas.inspector_region_action",
+        text="Lock",
+    )
+    lock.action = "LOCK"
+    unlock_row = allocation_row.row(align=True)
+    unlock_row.enabled = is_occupied and selected.locked
+    unlock = unlock_row.operator(
+        "adaptive_atlas.inspector_region_action",
+        text="Unlock",
+    )
+    unlock.action = "UNLOCK"
+    free_row = allocation_row.row(align=True)
+    free_row.enabled = is_occupied and not selected.locked
+    free = free_row.operator(
+        "adaptive_atlas.inspector_region_action",
+        text="Free",
+    )
+    free.action = "FREE"
 
 
 class ADAPTIVEATLAS_MT_atlas_size(bpy.types.Menu):
@@ -136,6 +298,9 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             icon="CHECKMARK",
         )
 
+        layout.separator()
+        _draw_region_inspector(layout, context)
+
         obj = context.object
         if obj is None or obj.type != "MESH":
             layout.separator()
@@ -211,3 +376,4 @@ def register() -> None:
 def unregister() -> None:
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
+    clear_editor_states()
