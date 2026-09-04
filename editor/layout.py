@@ -13,7 +13,7 @@ VIEWPORT_MARGIN = 16.0
 PANEL_PADDING = 8.0
 HEADER_HEIGHT = 26.0
 BREADCRUMB_HEIGHT = 20.0
-INFO_HEIGHT = 72.0
+INFO_HEIGHT = 98.0
 BUTTON_HEIGHT = 20.0
 BUTTON_GAP = 6.0
 
@@ -184,6 +184,18 @@ def compute_editor_layout(
         navigation_width,
         BUTTON_HEIGHT,
     )
+    split_rect = ScreenRect(
+        info_rect.x,
+        back_rect.top + BUTTON_GAP,
+        navigation_width,
+        BUTTON_HEIGHT,
+    )
+    merge_rect = ScreenRect(
+        split_rect.right + BUTTON_GAP,
+        split_rect.y,
+        navigation_width,
+        BUTTON_HEIGHT,
+    )
 
     cells = []
     scale = canvas_size / float(view_size)
@@ -210,6 +222,8 @@ def compute_editor_layout(
             CanvasButtonLayout("CLOSE", close_rect),
             CanvasButtonLayout("BACK", back_rect),
             CanvasButtonLayout("ENTER", enter_rect),
+            CanvasButtonLayout("SPLIT", split_rect),
+            CanvasButtonLayout("MERGE", merge_rect),
         ),
         visible_cell_rects=tuple(cells),
     )

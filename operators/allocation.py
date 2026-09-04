@@ -178,7 +178,12 @@ def _selected_mesh_objects(context) -> list:
     return [obj for obj in context.selected_objects if obj.type == "MESH"]
 
 
-def _clear_assignment(data) -> None:
+def clear_assignment_metadata(
+    data,
+    *,
+    message: str = "Allocation freed",
+) -> None:
+    """Clear hierarchy-derived fields while preserving object identity/request."""
     set_locked_without_callback(data, False)
     data.assigned_x = -1
     data.assigned_y = -1
@@ -186,7 +191,7 @@ def _clear_assignment(data) -> None:
     data.assigned_height = 0
     data.assigned_region_id = ""
     data.allocation_state = "UNALLOCATED"
-    data.allocation_message = "Allocation freed"
+    data.allocation_message = message
 
 
 def _rebuild_allocator_from_object_metadata(scene):
@@ -518,7 +523,7 @@ class ADAPTIVEATLAS_OT_free_selected(bpy.types.Operator):
                 return {"CANCELLED"}
 
         for obj in selected:
-            _clear_assignment(obj.adaptive_atlas)
+            clear_assignment_metadata(obj.adaptive_atlas)
         project.region_state_json = candidate.to_json()
         project.region_state_version = 1
         project.last_pack_success = False

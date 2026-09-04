@@ -1,4 +1,4 @@
-"""Pure tests for the milestone 0.2.5 navigable Atlas canvas."""
+"""Pure tests for the milestone 0.2.6 split/merge Atlas canvas."""
 
 from __future__ import annotations
 
@@ -71,7 +71,10 @@ class CanvasLayoutTests(unittest.TestCase):
         buttons = {
             button.action: button for button in snapshot.layout.button_rects
         }
-        self.assertEqual({"CLOSE", "BACK", "ENTER"}, set(buttons))
+        self.assertEqual(
+            {"CLOSE", "BACK", "ENTER", "SPLIT", "MERGE"},
+            set(buttons),
+        )
         for action, button in buttons.items():
             self.assertEqual(
                 action,
@@ -252,6 +255,159 @@ class CanvasLayoutTests(unittest.TestCase):
         self.assertFalse(back_result.success)
         self.assertEqual("", state.view_region_id)
         self.assertEqual(persistent_before, scene.adaptive_atlas.region_state_json)
+
+    def test_canvas_split_merge_nested_flow_and_navigation_repair(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        parent = allocator.find_region_by_geometry(256, 256, 256)
+        scene = _scene(allocator)
+        state = EditorState()
+        controller = AtlasCanvasController(scene, state)
+
+        overview = controller.snapshot(1200, 800)
+        parent_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == parent.region_id
+        )
+        self.assertTrue(
+            controller.select_from_layout(
+                overview.layout,
+                *parent_cell.screen_rect.center,
+            ).success
+        )
+        self.assertTrue(controller.snapshot(1200, 800).split_enabled)
+        split_revision = state.refresh_revision
+        self.assertTrue(controller.split_selected().success)
+        self.assertGreater(state.refresh_revision, split_revision)
+
+        split_parent = controller.snapshot(1200, 800)
+        self.assertIs(NodeState.SPLIT, split_parent.selected_region.structural_state)
+        self.assertFalse(split_parent.split_enabled)
+        self.assertTrue(split_parent.merge_enabled)
+        self.assertEqual(parent.region_id, split_parent.merge_target_region_id)
+        self.assertTrue(controller.enter_selected().success)
+
+        children = controller.snapshot(1200, 800)
+        child = next(
+            region
+            for region in children.visible_regions
+            if (region.x, region.y) == (256, 256)
+        )
+        child_cell = next(
+            cell
+            for cell in children.layout.visible_cell_rects
+            if cell.region_id == child.region_id
+        )
+        self.assertTrue(
+            controller.select_from_layout(
+                children.layout,
+                *child_cell.screen_rect.center,
+            ).success
+        )
+        self.assertTrue(controller.split_selected().success)
+        self.assertTrue(controller.enter_selected().success)
+
+        grandchildren = controller.snapshot(1200, 800)
+        self.assertEqual(4, len(grandchildren.visible_regions))
+        self.assertTrue(
+            all(region.size == 64 for region in grandchildren.visible_regions)
+        )
+        self.assertEqual(child.region_id, grandchildren.merge_target_region_id)
+        self.assertTrue(grandchildren.merge_enabled)
+
+        self.assertTrue(controller.merge_selected_or_current().success)
+        after_child_merge = controller.snapshot(1200, 800)
+        self.assertEqual(parent.region_id, state.view_region_id)
+        self.assertEqual(child.region_id, after_child_merge.selected_region.region_id)
+        self.assertIs(NodeState.FREE, after_child_merge.selected_region.structural_state)
+        self.assertEqual(parent.region_id, after_child_merge.merge_target_region_id)
+
+        self.assertTrue(controller.merge_selected_or_current().success)
+        after_parent_merge = controller.snapshot(1200, 800)
+        self.assertEqual("", state.view_region_id)
+        self.assertEqual(parent.region_id, after_parent_merge.selected_region.region_id)
+        self.assertIs(NodeState.FREE, after_parent_merge.selected_region.structural_state)
+        restored = HierarchicalAtlasAllocator.from_json(
+            scene.adaptive_atlas.region_state_json
+        )
+        self.assertEqual((), restored.validate_invariants())
+
+    def test_canvas_split_and_merge_rejections_preserve_persistent_state(self):
+        allocator = HierarchicalAtlasAllocator(256, 32, 256)
+        parent = allocator.find_region_by_geometry(0, 0, 256)
+        self.assertTrue(allocator.split_region(parent.region_id).success)
+        occupied = allocator.find_region_by_geometry(0, 0, 128)
+        self.assertTrue(
+            allocator.reserve_region(occupied.region_id, "occupied-owner").success
+        )
+        scene = _scene(allocator)
+        controller = AtlasCanvasController(scene, EditorState())
+        before_merge = scene.adaptive_atlas.region_state_json
+
+        merge_snapshot = controller.snapshot(1200, 800)
+        self.assertFalse(merge_snapshot.merge_enabled)
+        merge_result = controller.merge_selected_or_current()
+        self.assertFalse(merge_result.success)
+        self.assertIn("occupied", merge_result.message.lower())
+        self.assertEqual(before_merge, scene.adaptive_atlas.region_state_json)
+
+        minimum = allocator.find_region_by_geometry(128, 0, 128)
+        self.assertTrue(allocator.split_region(minimum.region_id).success)
+        minimum_leaf = allocator.find_region_by_geometry(128, 0, 64)
+        self.assertTrue(allocator.split_region(minimum_leaf.region_id).success)
+        floor = allocator.find_region_by_geometry(128, 0, 32)
+        scene.adaptive_atlas.region_state_json = allocator.to_json()
+        floor_state = EditorState(view_region_id=minimum_leaf.region_id)
+        floor_controller = AtlasCanvasController(scene, floor_state)
+        floor_snapshot = floor_controller.snapshot(1200, 800)
+        floor_cell = next(
+            cell
+            for cell in floor_snapshot.layout.visible_cell_rects
+            if cell.region_id == floor.region_id
+        )
+        self.assertTrue(
+            floor_controller.select_from_layout(
+                floor_snapshot.layout,
+                *floor_cell.screen_rect.center,
+            ).success
+        )
+        before_split = scene.adaptive_atlas.region_state_json
+        self.assertFalse(floor_controller.snapshot(1200, 800).split_enabled)
+        split_result = floor_controller.split_selected()
+        self.assertFalse(split_result.success)
+        self.assertIn("minimum cell size", split_result.message.lower())
+        self.assertEqual(before_split, scene.adaptive_atlas.region_state_json)
+
+    def test_canvas_merge_rejects_locked_and_conflicted_descendants(self):
+        for condition in ("locked", "conflicted"):
+            with self.subTest(condition=condition):
+                allocator = HierarchicalAtlasAllocator(256, 32, 256)
+                parent = allocator.find_region_by_geometry(0, 0, 256)
+                self.assertTrue(allocator.split_region(parent.region_id).success)
+                child = allocator.find_region_by_geometry(0, 0, 128)
+                if condition == "locked":
+                    self.assertTrue(
+                        allocator.reserve_region(
+                            child.region_id,
+                            "locked-owner",
+                        ).success
+                    )
+                    self.assertTrue(
+                        allocator.set_region_locked(child.region_id, True).success
+                    )
+                else:
+                    child.error_message = "Fixture conflict"
+
+                scene = _scene(allocator)
+                controller = AtlasCanvasController(scene, EditorState())
+                before = scene.adaptive_atlas.region_state_json
+                snapshot = controller.snapshot(1200, 800)
+                result = controller.merge_selected_or_current()
+
+                self.assertFalse(snapshot.merge_enabled)
+                self.assertFalse(result.success)
+                self.assertIn(condition[:-2], result.message.lower())
+                self.assertEqual(before, scene.adaptive_atlas.region_state_json)
 
     def test_entered_view_refreshes_authoritative_propagated_statuses(self):
         allocator = HierarchicalAtlasAllocator(512, 32, 256)

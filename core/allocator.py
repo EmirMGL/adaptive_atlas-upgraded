@@ -24,6 +24,7 @@ from .allocation_models import (
     RegionOperationResult,
     RegionStatus,
 )
+from .constants import minimum_default_cell_size
 
 
 ROOT_REGION_ID = "region:r"
@@ -269,6 +270,12 @@ class HierarchicalAtlasAllocator:
             raise ValueError("Default cell size cannot exceed atlas size")
         if minimum_size > default_cell_size:
             raise ValueError("Minimum cell size cannot exceed default cell size")
+        default_floor = minimum_default_cell_size(atlas_size)
+        if default_cell_size < default_floor:
+            raise ValueError(
+                f"Default cell size must be at least {default_floor} "
+                f"for a {atlas_size}px atlas"
+            )
         if atlas_size % default_cell_size != 0:
             raise ValueError("Atlas size must be divisible by default cell size")
         ratio = default_cell_size // minimum_size

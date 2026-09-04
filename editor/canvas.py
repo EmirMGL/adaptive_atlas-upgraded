@@ -1,10 +1,10 @@
-"""Pure selection and hierarchy-navigation controller for the Atlas canvas."""
+"""Pure navigation and allocator-action controller for the Atlas canvas."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..core.allocation_models import NodeState
+from ..core.allocation_models import NodeState, RegionStatus
 from .bridge import (
     BlenderRegionBridge,
     BreadcrumbItem,
@@ -24,11 +24,14 @@ class CanvasSnapshot:
     view_region_id: str
     visible_regions: tuple[RegionRecord, ...]
     selected_region: RegionRecord | None
+    split_enabled: bool
+    merge_enabled: bool
+    merge_target_region_id: str
     status_message: str
 
 
 class AtlasCanvasController:
-    """Build canvas snapshots and navigate using stable transient IDs."""
+    """Build snapshots and route actions using stable transient IDs."""
 
     def __init__(self, scene, state: EditorState | None = None) -> None:
         self.scene = scene
@@ -81,6 +84,7 @@ class AtlasCanvasController:
             self.state.view_region_id
         )
         selected_region = self._selected_visible_region(visible_regions)
+        merge_target = self._merge_target(selected_region, view_region)
         layout = compute_editor_layout(
             viewport_width,
             viewport_height,
@@ -102,8 +106,45 @@ class AtlasCanvasController:
             view_region_id=self.state.view_region_id,
             visible_regions=visible_regions,
             selected_region=selected_region,
+            split_enabled=self._can_split(selected_region),
+            merge_enabled=self._can_merge(merge_target),
+            merge_target_region_id=(
+                "" if merge_target is None else merge_target.region_id
+            ),
             status_message=self.state.status_message,
         )
+
+    def _can_split(self, region: RegionRecord | None) -> bool:
+        return bool(
+            region is not None
+            and region.structural_state is NodeState.FREE
+            and region.is_leaf
+            and region.size > self.scene.adaptive_atlas.minimum_region_size
+            and region.propagated_status is RegionStatus.FREE
+            and not region.error_message
+        )
+
+    @staticmethod
+    def _can_merge(region: RegionRecord | None) -> bool:
+        return bool(
+            region is not None
+            and region.structural_state is NodeState.SPLIT
+            and not region.is_leaf
+            and region.propagated_status is RegionStatus.FREE
+            and not region.error_message
+        )
+
+    def _merge_target(
+        self,
+        selected_region: RegionRecord | None,
+        view_region: RegionRecord | None,
+    ) -> RegionRecord | None:
+        if (
+            selected_region is not None
+            and selected_region.structural_state is NodeState.SPLIT
+        ):
+            return selected_region
+        return view_region
 
     def select_from_layout(
         self,
@@ -173,6 +214,64 @@ class AtlasCanvasController:
             f"Entered {selected.size}\N{SUPERSCRIPT TWO} region.",
             selected.region_id,
             tuple(child.region_id for child in children),
+        )
+
+    def split_selected(self) -> BridgeActionResult:
+        """Split the selected region through the canonical allocator bridge."""
+        visible = self._current_visible_regions()
+        selected = self._selected_visible_region(visible)
+        if selected is None:
+            return self._navigation_result(False, "Select a region first.")
+
+        result = self.bridge.split_region(selected.region_id)
+        if not result.success:
+            return self._navigation_result(
+                False,
+                result.message,
+                result.region_id,
+                result.affected_region_ids,
+            )
+
+        child_size = selected.size // 2
+        return self._navigation_result(
+            True,
+            (
+                f"Split {selected.size}\N{SUPERSCRIPT TWO} region into four "
+                f"{child_size}\N{SUPERSCRIPT TWO} regions."
+            ),
+            selected.region_id,
+            result.affected_region_ids,
+        )
+
+    def merge_selected_or_current(self) -> BridgeActionResult:
+        """Merge a selected split region, or the currently viewed parent."""
+        view_region = self._current_view_region()
+        visible = self.bridge.get_visible_regions(self.state.view_region_id)
+        selected = self._selected_visible_region(visible)
+        target = self._merge_target(selected, view_region)
+        if target is None:
+            return self._navigation_result(
+                False,
+                "Select a split region or enter one before merging.",
+            )
+
+        result = self.bridge.merge_region(target.region_id)
+        if not result.success:
+            return self._navigation_result(
+                False,
+                result.message,
+                result.region_id,
+                result.affected_region_ids,
+            )
+
+        if target.region_id == self.state.view_region_id:
+            self.state.view_region_id = self._parent_view_id(target)
+        self.state.canvas_selected_region_id = target.region_id
+        return self._navigation_result(
+            True,
+            f"Merged {target.size}\N{SUPERSCRIPT TWO} region.",
+            target.region_id,
+            result.affected_region_ids,
         )
 
     def _parent_view_id(self, region: RegionRecord) -> str:

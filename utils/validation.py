@@ -1,6 +1,6 @@
 """Pure-Python validation helpers used by the project shell."""
 
-from ..core.constants import ATLAS_SIZE_OPTIONS
+from ..core.constants import ATLAS_SIZE_OPTIONS, minimum_default_cell_size
 
 
 def is_power_of_two(value: int) -> bool:
@@ -33,6 +33,13 @@ def validate_project_settings(
         errors.append("Default cell size must be a power of two")
     if not is_power_of_two(minimum_cell_size):
         errors.append("Minimum cell size must be a power of two")
+
+    default_floor = minimum_default_cell_size(atlas_size)
+    if default_cell_size < default_floor:
+        errors.append(
+            f"Default cell size must be at least {default_floor} "
+            f"for a {atlas_size}px atlas"
+        )
 
     if default_cell_size > atlas_size:
         errors.append("Default cell size cannot exceed the atlas size")

@@ -14,6 +14,11 @@ from adaptive_atlas.core.allocator import (
     HierarchicalAtlasAllocator,
     validate_non_overlapping,
 )
+from adaptive_atlas.core.constants import (
+    available_default_cell_sizes,
+    available_minimum_cell_sizes,
+    minimum_default_cell_size,
+)
 from adaptive_atlas.utils.validation import validate_project_settings
 
 
@@ -51,6 +56,22 @@ class RegionRetrofitAcceptanceTests(unittest.TestCase):
         self.assertEqual([], validate_project_settings(2048, 512, 32))
         self.assertTrue(validate_project_settings(2048, 300, 32))
         self.assertTrue(validate_project_settings(2048, 128, 256))
+
+    def test_default_frontier_floor_is_central_and_minimum_stays_independent(self):
+        self.assertEqual(128, minimum_default_cell_size(2048))
+        self.assertEqual(256, minimum_default_cell_size(4096))
+        self.assertEqual(512, minimum_default_cell_size(8192))
+        self.assertEqual(
+            (128, 256, 512, 1024, 2048),
+            available_default_cell_sizes(2048, 32),
+        )
+        self.assertIn(16, available_minimum_cell_sizes(512))
+        self.assertEqual([], validate_project_settings(8192, 512, 16))
+
+        errors = validate_project_settings(8192, 256, 32)
+        self.assertTrue(any("at least 512" in error for error in errors))
+        with self.assertRaisesRegex(ValueError, "at least 512"):
+            HierarchicalAtlasAllocator(8192, 32, 256)
 
     def test_r2_initial_default_region_layout(self):
         allocator = HierarchicalAtlasAllocator(2048, 32, 256)

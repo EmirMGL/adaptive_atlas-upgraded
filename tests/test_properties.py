@@ -232,6 +232,67 @@ class PropertyModelTests(unittest.TestCase):
 
         self.assertEqual(4, len(colors))
 
+    def test_canvas_split_and_merge_buttons_dispatch_and_redraw(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.objects = []
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        canvas_module = importlib.import_module(
+            "adaptive_atlas.operators.canvas"
+        )
+        editor_module = importlib.import_module("adaptive_atlas.editor")
+        initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
+        self.assertEqual(
+            {"FINISHED"},
+            initialize.execute(SimpleNamespace(scene=scene)),
+        )
+        snapshot = editor_module.AtlasCanvasController(
+            scene,
+            editor_module.EditorState(),
+        ).snapshot(1200, 800)
+        buttons = {
+            item.action: item.screen_rect for item in snapshot.layout.button_rects
+        }
+
+        calls = []
+        controller = SimpleNamespace(
+            back=lambda: calls.append("BACK"),
+            enter_selected=lambda: calls.append("ENTER"),
+            split_selected=lambda: calls.append("SPLIT"),
+            merge_selected_or_current=lambda: calls.append("MERGE"),
+            select_from_layout=lambda *_args: calls.append("SELECT"),
+        )
+
+        class RedrawArea:
+            def __init__(self):
+                self.redraws = 0
+
+            def tag_redraw(self):
+                self.redraws += 1
+
+        area = RedrawArea()
+        context = SimpleNamespace(area=area)
+        modal = canvas_module.ADAPTIVEATLAS_OT_canvas_modal()
+        modal._matches_owner = lambda _context: True
+        modal._owner_still_exists = lambda: True
+        modal._refresh_snapshot = lambda _context: (controller, snapshot)
+
+        for action in ("SPLIT", "MERGE"):
+            mouse_x, mouse_y = buttons[action].center
+            result = modal.modal(
+                context,
+                SimpleNamespace(
+                    type="LEFTMOUSE",
+                    value="PRESS",
+                    mouse_region_x=mouse_x,
+                    mouse_region_y=mouse_y,
+                ),
+            )
+            self.assertEqual({"RUNNING_MODAL"}, result)
+
+        self.assertEqual(["SPLIT", "MERGE"], calls)
+        self.assertEqual(2, area.redraws)
+
     def test_checkbox_and_lock_operators_share_authoritative_state_and_redraw(self):
         self.extension.register()
         scene = _Scene()
@@ -334,10 +395,10 @@ class PropertyModelTests(unittest.TestCase):
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_2_5.py"
+            / "blender_acceptance_0_2_6.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "adaptive_atlas_acceptance_0_2_5",
+            "adaptive_atlas_acceptance_0_2_6",
             helper_path,
         )
         helper = importlib.util.module_from_spec(spec)
@@ -419,7 +480,7 @@ class PropertyModelTests(unittest.TestCase):
             obj.adaptive_atlas.assigned_region_id,
         )
 
-    def test_invalid_setting_combination_is_reported_without_mutation(self):
+    def test_atlas_size_change_clamps_an_invalid_default_to_smallest_valid(self):
         self.extension.register()
         scene = _Scene()
         scene.adaptive_atlas.default_cell_size = 1024
@@ -432,10 +493,198 @@ class PropertyModelTests(unittest.TestCase):
 
         result = operator.execute(SimpleNamespace(scene=scene))
 
-        self.assertEqual({"CANCELLED"}, result)
-        self.assertEqual(2048, scene.adaptive_atlas.atlas_size)
-        self.assertTrue(reports)
-        self.assertIn("Default cell size cannot exceed", reports[0][1])
+        self.assertEqual({"FINISHED"}, result)
+        self.assertEqual(512, scene.adaptive_atlas.atlas_size)
+        self.assertEqual(32, scene.adaptive_atlas.default_cell_size)
+        self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
+        self.assertIn("adjusted to 32", scene.adaptive_atlas.last_pack_message)
+        self.assertFalse(reports)
+
+    def test_direct_invalid_default_and_initialize_bypass_are_rejected(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.objects = []
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+
+        setting = operator_module.ADAPTIVEATLAS_OT_set_project_value()
+        setting.setting = "DEFAULT_CELL_SIZE"
+        setting.value = 64
+        self.assertEqual(
+            {"CANCELLED"},
+            setting.execute(SimpleNamespace(scene=scene)),
+        )
+        self.assertEqual(256, scene.adaptive_atlas.default_cell_size)
+        self.assertTrue(setting.reports)
+        self.assertIn("at least 128", setting.reports[-1][1])
+
+        scene.adaptive_atlas.default_cell_size = 64
+        saved_state = scene.adaptive_atlas.region_state_json
+        initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
+        self.assertEqual(
+            {"CANCELLED"},
+            initialize.execute(SimpleNamespace(scene=scene)),
+        )
+        self.assertEqual(saved_state, scene.adaptive_atlas.region_state_json)
+        self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
+        self.assertIn("at least 128", initialize.reports[-1][1])
+
+    def test_reinitialize_clears_destroyed_allocation_and_pack_recovers(self):
+        self.extension.register()
+        scene = _Scene()
+        obj = _Object("Reinitialize Owner")
+        scene.objects = [obj]
+        obj.adaptive_atlas.enabled = True
+        obj.adaptive_atlas.requested_resolution = 256
+        context = SimpleNamespace(
+            scene=scene,
+            object=obj,
+            selected_objects=[obj],
+        )
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        allocation_module = importlib.import_module(
+            "adaptive_atlas.operators.allocation"
+        )
+
+        initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
+        self.assertEqual({"FINISHED"}, initialize.execute(context))
+        pack = allocation_module.ADAPTIVEATLAS_OT_pack_allocations()
+        self.assertEqual({"FINISHED"}, pack.execute(context))
+        lock = allocation_module.ADAPTIVEATLAS_OT_lock_selected()
+        self.assertEqual({"FINISHED"}, lock.execute(context))
+
+        data = obj.adaptive_atlas
+        owner_uuid = data.allocation_id
+        old_region_id = data.assigned_region_id
+        old_region_state = scene.adaptive_atlas.region_state_json
+        self.assertTrue(data.locked)
+        self.assertTrue(old_region_id)
+
+        atlas_size = operator_module.ADAPTIVEATLAS_OT_set_project_value()
+        atlas_size.setting = "ATLAS_SIZE"
+        atlas_size.value = 8192
+        self.assertEqual({"FINISHED"}, atlas_size.execute(context))
+        self.assertEqual(512, scene.adaptive_atlas.default_cell_size)
+        self.assertEqual({"FINISHED"}, initialize.execute(context))
+
+        self.assertEqual(owner_uuid, data.allocation_id)
+        self.assertTrue(data.enabled)
+        self.assertEqual(256, data.requested_resolution)
+        self.assertEqual("AUTOMATIC", data.allocation_mode)
+        self.assertFalse(data.locked)
+        self.assertEqual("", data.assigned_region_id)
+        self.assertEqual(
+            (-1, -1, 0, 0),
+            (
+                data.assigned_x,
+                data.assigned_y,
+                data.assigned_width,
+                data.assigned_height,
+            ),
+        )
+        self.assertEqual("UNALLOCATED", data.allocation_state)
+        self.assertIn("reinitialized", data.allocation_message.lower())
+        self.assertNotEqual(old_region_state, scene.adaptive_atlas.region_state_json)
+
+        fresh = importlib.import_module(
+            "adaptive_atlas.core.allocator"
+        ).HierarchicalAtlasAllocator.from_json(
+            scene.adaptive_atlas.region_state_json
+        )
+        self.assertIsNone(fresh.find_node(owner_uuid))
+        self.assertEqual((), fresh.allocations())
+        self.assertEqual({"FINISHED"}, pack.execute(context))
+        self.assertFalse(data.locked)
+        self.assertEqual("ALLOCATED", data.allocation_state)
+        self.assertTrue(data.assigned_region_id)
+
+    def test_reinitialize_rolls_back_when_object_cleanup_cannot_commit(self):
+        self.extension.register()
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        allocator_module = importlib.import_module(
+            "adaptive_atlas.core.allocator"
+        )
+
+        class FailingAllocation:
+            def __init__(self):
+                self.enabled = True
+                self.allocation_id = "rollback-owner"
+                self.owner_type = "OBJECT"
+                self.requested_resolution = 256
+                self.allocation_mode = "AUTOMATIC"
+                self.locked = True
+                self._assigned_x = 0
+                self.assigned_y = 0
+                self.assigned_width = 256
+                self.assigned_height = 256
+                self.assigned_region_id = "region:r.0.0.0"
+                self.allocation_state = "ALLOCATED"
+                self.allocation_message = "Locked"
+                self.fail_next_clear = True
+
+            @property
+            def assigned_x(self):
+                return self._assigned_x
+
+            @assigned_x.setter
+            def assigned_x(self, value):
+                if value == -1 and self.fail_next_clear:
+                    self.fail_next_clear = False
+                    raise RuntimeError("Injected assignment failure")
+                self._assigned_x = value
+
+        old_allocator = allocator_module.HierarchicalAtlasAllocator(
+            2048,
+            32,
+            256,
+        )
+        project = SimpleNamespace(
+            atlas_size=2048,
+            default_cell_size=256,
+            minimum_region_size=32,
+            initialized=True,
+            last_pack_success=True,
+            last_pack_message="Old project",
+            region_state_json=old_allocator.to_json(),
+            region_state_version=1,
+        )
+        data = FailingAllocation()
+        scene = SimpleNamespace(
+            objects=[SimpleNamespace(adaptive_atlas=data)],
+            adaptive_atlas=project,
+        )
+        before_project = (
+            project.initialized,
+            project.last_pack_success,
+            project.last_pack_message,
+            project.region_state_json,
+            project.region_state_version,
+        )
+        before_object = tuple(
+            getattr(data, field)
+            for field in operator_module._ASSIGNMENT_DERIVED_FIELDS
+        )
+
+        success, message = operator_module.initialize_atlas_project(scene)
+
+        self.assertFalse(success)
+        self.assertIn("Injected assignment failure", message)
+        self.assertEqual(
+            before_project,
+            (
+                project.initialized,
+                project.last_pack_success,
+                project.last_pack_message,
+                project.region_state_json,
+                project.region_state_version,
+            ),
+        )
+        self.assertEqual(
+            before_object,
+            tuple(
+                getattr(data, field)
+                for field in operator_module._ASSIGNMENT_DERIVED_FIELDS
+            ),
+        )
 
     def test_inspector_operators_drive_bridge_and_persistent_hierarchy(self):
         self.extension.register()

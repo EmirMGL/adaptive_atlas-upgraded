@@ -10,6 +10,12 @@ DEFAULT_CELL_SIZE = 256
 DEFAULT_MINIMUM_REGION_SIZE = 32
 DEFAULT_PADDING_PIXELS = 4
 AUTO_RESOLUTION = 0
+MAX_DEFAULT_FRONTIER_AXIS = 16
+
+
+def minimum_default_cell_size(atlas_size: int) -> int:
+    """Return the floor that caps the default frontier at 16 cells per axis."""
+    return max(1, atlas_size // MAX_DEFAULT_FRONTIER_AXIS)
 
 
 def available_requested_resolutions(
@@ -28,10 +34,11 @@ def available_default_cell_sizes(
     atlas_size: int,
     minimum_cell_size: int,
 ) -> tuple[int, ...]:
+    default_floor = minimum_default_cell_size(atlas_size)
     return tuple(
         size
         for size in CELL_SIZE_OPTIONS
-        if minimum_cell_size <= size <= atlas_size
+        if max(minimum_cell_size, default_floor) <= size <= atlas_size
         and atlas_size % size == 0
     )
 

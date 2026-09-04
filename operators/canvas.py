@@ -299,6 +299,22 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
                 and selected.structural_state is NodeState.SPLIT
             ),
         )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["SPLIT"],
+            "Split",
+            enabled=snapshot.split_enabled,
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["MERGE"],
+            "Merge",
+            enabled=snapshot.merge_enabled,
+        )
         if selected is None:
             _draw_text(
                 blf,
@@ -522,6 +538,10 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
                 controller.back()
             elif action == "ENTER":
                 controller.enter_selected()
+            elif action == "SPLIT":
+                controller.split_selected()
+            elif action == "MERGE":
+                controller.merge_selected_or_current()
             else:
                 controller.select_from_layout(
                     snapshot.layout,
