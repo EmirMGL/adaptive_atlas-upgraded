@@ -1,12 +1,45 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.6 adds allocator-backed Split and Merge actions to the
-compact graphical Atlas canvas.
+atlases. Version 0.2.7 adds bidirectional Blender object/atlas-region
+selection and derived artist-facing hierarchy addressing to the compact
+graphical Atlas canvas.
 
-No graphical object synchronization or assignment, UV processing,
+No graphical manual assignment, UV processing,
 material processing, image creation, baking, atlas material, or optimized mesh
 output is included in this release.
+
+## 0.2.7 object/region selection and editor readability
+
+- Single-clicking an OCCUPIED or LOCKED leaf resolves its owner by stable UUID
+  and replaces Blender's object selection. Shift-click adds an owner or toggles
+  an already-selected owner off with practical active-object fallback.
+- Active, selected non-active, and intentional contextual owners use distinct
+  100%, 60%, and 25% highlights. Replacement selection does not retain the
+  previous owner as context. Hierarchy propagation maps each object to its
+  exact visible allocation or nearest visible ancestor, with one resolved
+  strongest-state-wins presentation and no automatic hierarchy navigation.
+- The gold Atlas-region selection is independent from Blender object selection.
+  Normal FREE/SPLIT clicks affect only this editor selection; Enter and Back
+  preserve Blender's selected objects. Repeated FREE Shift-toggle cycles resolve
+  to one group border when selected and no border when deselected.
+- Shift-selecting exactly four canonical FREE siblings enables a previewed
+  Merge Selected action through the existing allocator merge path. Other
+  counts, arbitrary neighbors, and occupied/locked/conflicted groups reject
+  without changing the hierarchy.
+- Each visible region derives a 1-based **Cell N**, **R#**, and **C#** address
+  from canonical pixel geometry. Addressing starts at the atlas top-left and
+  proceeds left-to-right, then top-to-bottom, at the region's own size tier.
+- The information area retains bottom-left authoritative pixel coordinates and
+  shows resolution tier, Cell/R/C, size, structural state, derived status, and
+  owner context.
+- Cell rendering now distinguishes `S`, `S-O`, `S-L`, `O`, and `L` with both
+  compact labels and separate colors; split error descendants keep an `S-!`
+  structural indicator.
+- Selection synchronization and addressing are transient/derived only. The
+  persistent project schema remains version 1 and no allocation data changes.
+- `scripts/blender_acceptance_0_2_7.py` performs Blender-side automated checks
+  before printing the separate short manual UI checklist.
 
 ## 0.2.6 visual split and merge
 
@@ -198,7 +231,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.6.zip`.
+4. Select `adaptive_atlas-0.2.7.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
@@ -226,8 +259,8 @@ coordinates are not stored or calculated.
     appear in Blender's system console.
 
 The ordinary-widget inspector retains its accepted split/merge/lock/free
-controls. The graphical canvas adds Split and Merge only in 0.2.6; object
-selection synchronization and assignment remain deferred.
+controls. The graphical canvas now synchronizes object and region selection;
+manual object assignment remains deferred to 0.2.8.
 The existing object **Locked** checkbox and **Lock Selected** / **Unlock
 Selected** operators share the same transactional hierarchy update, and an
 open canvas redraws immediately after those authoritative lock changes.
@@ -253,13 +286,13 @@ rules, and lock validity.
 - `properties.py`: persistent scene, hierarchy, and object RNA data.
 - `operators/__init__.py`: validated project-setting operators and registration.
 - `operators/allocation.py`: Blender-to-core transactional bridge.
-- `operators/canvas.py`: owning-context modal lifecycle, drawing, selection,
-  hierarchy navigation, Split/Merge dispatch, Close handling, and viewport
-  pass-through.
+- `operators/canvas.py`: owning-context modal lifecycle, drawing, bidirectional
+  object/region selection, hierarchy navigation, Split/Merge dispatch, Close
+  handling, and viewport pass-through.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
-- `editor/canvas.py`: pure selection, hierarchy navigation, and bridge-backed
-  Split/Merge controller.
+- `editor/canvas.py`: pure selection synchronization, derived hierarchy labels,
+  hierarchy navigation, and bridge-backed Split/Merge controller.
 - `core/allocation_models.py`: request/result, structural state, and propagated
   status contracts.
 - `core/allocator.py`: stable region quadtree, split/merge/reserve/move,
@@ -269,9 +302,9 @@ rules, and lock validity.
 
 ## Intentional limitations
 
-- The graphical Atlas Editor supports selection, explicit Enter/Back hierarchy
-  navigation, and Split/Merge. Object synchronization, assignment,
-  double-click actions, dragging, resizing, and keyboard shortcuts are not
+- The graphical Atlas Editor supports bidirectional object/region selection,
+  explicit Enter/Back hierarchy navigation, and Split/Merge. Manual assignment,
+  double-click assignment, dragging, resizing, and keyboard shortcuts are not
   implemented yet.
 - Manual assignment currently has a non-visual Blender bridge but no canvas
   control; it remains deferred to its later Roadmap milestone.

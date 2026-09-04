@@ -15,7 +15,11 @@ class EditorState:
     view_region_id: str = ""
     selected_region_id: str = ""
     canvas_selected_region_id: str = ""
+    canvas_selection_initialized: bool = False
+    selected_free_region_ids: tuple[str, ...] = ()
     hovered_region_id: str = ""
+    active_owner_uuid: str = ""
+    contextual_owner_uuid: str = ""
     status_message: str = ""
     refresh_revision: int = 0
 

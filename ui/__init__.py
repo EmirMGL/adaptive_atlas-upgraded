@@ -78,10 +78,13 @@ def _draw_region_inspector(layout, context) -> None:
         even_rows=False,
         align=True,
     )
-    for index, region in enumerate(snapshot.visible_regions, start=1):
+    for region in snapshot.visible_regions:
         select = region_grid.operator(
             "adaptive_atlas.inspector_select_region",
-            text=f"{index}. {region.size} {region.structural_state.value}",
+            text=(
+                f"Cell {region.cell_number}. "
+                f"{region.size} {region.structural_state.value}"
+            ),
             depress=(
                 snapshot.selected_region is not None
                 and region.region_id == snapshot.selected_region.region_id
@@ -96,8 +99,15 @@ def _draw_region_inspector(layout, context) -> None:
 
     details = box.box()
     details.label(text="Selected Region")
+    details.label(text=f"Resolution tier: {selected.size}")
+    details.label(
+        text=(
+            f"Cell {selected.cell_number}  "
+            f"R{selected.row} C{selected.column}"
+        )
+    )
     details.label(text=f"Size: {selected.size} x {selected.size} px")
-    details.label(text=f"Position: {selected.x}, {selected.y}")
+    details.label(text=f"Pixel: x={selected.x}, y={selected.y}")
     details.label(text=f"State: {selected.structural_state.value}")
     owner = bridge.resolve_uuid_to_object(selected.owner_uuid)
     owner_name = (

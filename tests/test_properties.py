@@ -69,6 +69,19 @@ class _Object:
     def __init__(self, name="Object", object_type="MESH"):
         self.name = name
         self.type = object_type
+        self.selected = False
+
+    def select_get(self, *, view_layer=None):
+        del view_layer
+        return self.selected
+
+    def select_set(self, state, *, view_layer=None):
+        del view_layer
+        self.selected = bool(state)
+
+
+class _LayerObjects(list):
+    active = None
 
 
 class PropertyModelTests(unittest.TestCase):
@@ -212,12 +225,12 @@ class PropertyModelTests(unittest.TestCase):
         )
 
         cases = (
-            (models.RegionStatus.ERROR, "!"),
-            (models.RegionStatus.ERROR_DESCENDANT, "!"),
-            (models.RegionStatus.LOCKED, "L"),
-            (models.RegionStatus.LOCKED_DESCENDANT, "L"),
-            (models.RegionStatus.OCCUPIED, "O"),
-            (models.RegionStatus.OCCUPIED_DESCENDANT, "O"),
+            (models.RegionStatus.ERROR, "S-!"),
+            (models.RegionStatus.ERROR_DESCENDANT, "S-!"),
+            (models.RegionStatus.LOCKED, "S-L"),
+            (models.RegionStatus.LOCKED_DESCENDANT, "S-L"),
+            (models.RegionStatus.OCCUPIED, "S-O"),
+            (models.RegionStatus.OCCUPIED_DESCENDANT, "S-O"),
             (models.RegionStatus.FREE, "S"),
         )
         colors = {}
@@ -271,8 +284,15 @@ class PropertyModelTests(unittest.TestCase):
                 self.redraws += 1
 
         area = RedrawArea()
-        context = SimpleNamespace(area=area)
+        view_layer = SimpleNamespace(objects=SimpleNamespace(active=None))
+        window = SimpleNamespace(scene=scene, view_layer=view_layer)
+        context = SimpleNamespace(area=area, window=window)
         modal = canvas_module.ADAPTIVEATLAS_OT_canvas_modal()
+        modal._running = True
+        modal._key = (0, 0, 0)
+        modal._window = window
+        modal._scene_pointer = 0
+        modal._last_selection_signature = (0, ())
         modal._matches_owner = lambda _context: True
         modal._owner_still_exists = lambda: True
         modal._refresh_snapshot = lambda _context: (controller, snapshot)
@@ -292,6 +312,14 @@ class PropertyModelTests(unittest.TestCase):
 
         self.assertEqual(["SPLIT", "MERGE"], calls)
         self.assertEqual(2, area.redraws)
+
+        modal._matches_owner = lambda _context: False
+        outside_result = modal.modal(
+            context,
+            SimpleNamespace(type="LEFTMOUSE", value="PRESS"),
+        )
+        self.assertEqual({"PASS_THROUGH"}, outside_result)
+        self.assertTrue(modal._running)
 
     def test_checkbox_and_lock_operators_share_authoritative_state_and_redraw(self):
         self.extension.register()
@@ -383,22 +411,37 @@ class PropertyModelTests(unittest.TestCase):
     def test_blender_helper_queries_the_callable_operator_registry(self):
         self.extension.register()
         scene = _Scene()
-        scene.objects = []
+        obj = _Object("Acceptance Owner")
+        scene.objects = [obj]
+        obj.adaptive_atlas.enabled = True
+        obj.adaptive_atlas.requested_resolution = 256
         operator_module = importlib.import_module("adaptive_atlas.operators")
         initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
         self.assertEqual(
             {"FINISHED"},
             initialize.execute(SimpleNamespace(scene=scene)),
         )
-        sys.modules["bpy"].context = SimpleNamespace(scene=scene)
+        allocation_module = importlib.import_module(
+            "adaptive_atlas.operators.allocation"
+        )
+        pack_context = SimpleNamespace(scene=scene)
+        pack_operator = allocation_module.ADAPTIVEATLAS_OT_pack_allocations()
+        self.assertEqual({"FINISHED"}, pack_operator.execute(pack_context))
+        layer_objects = _LayerObjects((obj,))
+        layer_objects.active = obj
+        obj.selected = True
+        sys.modules["bpy"].context = SimpleNamespace(
+            scene=scene,
+            view_layer=SimpleNamespace(objects=layer_objects),
+        )
 
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_2_6.py"
+            / "blender_acceptance_0_2_7.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "adaptive_atlas_acceptance_0_2_6",
+            "adaptive_atlas_acceptance_0_2_7",
             helper_path,
         )
         helper = importlib.util.module_from_spec(spec)

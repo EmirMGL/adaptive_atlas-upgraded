@@ -7,7 +7,18 @@ from .bridge import (
     RegionBridgeError,
     RegionRecord,
 )
-from .canvas import AtlasCanvasController, CanvasSnapshot
+from .canvas import (
+    OBJECT_HIGHLIGHT_STRENGTH,
+    AtlasCanvasController,
+    CanvasSnapshot,
+    EditorSelectionKind,
+    ObjectHighlightKind,
+    RegionObjectHighlight,
+    ResolvedRegionSelection,
+    region_display_label,
+    region_info_lines,
+    resolve_region_selection_presentations,
+)
 from .inspector import InspectorSnapshot, RegionInspectorController
 from .layout import (
     CanvasButtonLayout,
@@ -32,14 +43,22 @@ __all__ = (
     "CanvasCellLayout",
     "CanvasSnapshot",
     "EditorState",
+    "EditorSelectionKind",
     "EditorLayout",
     "InspectorSnapshot",
+    "OBJECT_HIGHLIGHT_STRENGTH",
+    "ObjectHighlightKind",
     "RegionBridgeError",
     "RegionInspectorController",
     "RegionRecord",
+    "RegionObjectHighlight",
+    "ResolvedRegionSelection",
     "ScreenRect",
     "clear_editor_states",
     "compute_editor_layout",
     "get_editor_state",
     "reset_editor_state",
+    "region_display_label",
+    "region_info_lines",
+    "resolve_region_selection_presentations",
 )

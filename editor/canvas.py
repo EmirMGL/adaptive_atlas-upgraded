@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 
 from ..core.allocation_models import NodeState, RegionStatus
 from .bridge import (
@@ -27,7 +28,137 @@ class CanvasSnapshot:
     split_enabled: bool
     merge_enabled: bool
     merge_target_region_id: str
+    active_object_region_id: str
+    active_object_region_is_ancestor: bool
+    object_highlights: tuple["RegionObjectHighlight", ...]
+    selected_free_region_ids: tuple[str, ...]
+    merge_selected_summary: str
     status_message: str
+
+
+class ObjectHighlightKind(str, Enum):
+    """One strongest-wins Blender object indication for a visible region."""
+
+    CONTEXTUAL = "CONTEXTUAL"
+    SELECTED = "SELECTED"
+    ACTIVE = "ACTIVE"
+
+
+OBJECT_HIGHLIGHT_STRENGTH = {
+    ObjectHighlightKind.CONTEXTUAL: 0.25,
+    ObjectHighlightKind.SELECTED: 0.60,
+    ObjectHighlightKind.ACTIVE: 1.00,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RegionObjectHighlight:
+    """Derived object-selection display for one visible exact/ancestor cell."""
+
+    region_id: str
+    kind: ObjectHighlightKind
+    strength: float
+    is_ancestor: bool
+
+
+class EditorSelectionKind(str, Enum):
+    """One resolved Atlas-editor selection treatment for a visible region."""
+
+    PRIMARY = "PRIMARY"
+    FREE_GROUP = "FREE_GROUP"
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedRegionSelection:
+    """One non-duplicated render record for a visible region."""
+
+    region_id: str
+    editor_kind: EditorSelectionKind | None
+    object_kind: ObjectHighlightKind | None
+    object_strength: float
+    object_is_ancestor: bool
+
+
+def resolve_region_selection_presentations(
+    snapshot: CanvasSnapshot,
+) -> tuple[ResolvedRegionSelection, ...]:
+    """Resolve every semantic selection layer once per visible region."""
+    object_by_id = {}
+    for highlight in snapshot.object_highlights:
+        current = object_by_id.get(highlight.region_id)
+        if current is None or highlight.strength > current.strength:
+            object_by_id[highlight.region_id] = highlight
+    selected_region_id = (
+        ""
+        if snapshot.selected_region is None
+        else snapshot.selected_region.region_id
+    )
+    selected_free_ids = set(snapshot.selected_free_region_ids)
+    resolved = []
+    for region in snapshot.visible_regions:
+        object_highlight = object_by_id.get(region.region_id)
+        if region.region_id in selected_free_ids:
+            editor_kind = EditorSelectionKind.FREE_GROUP
+        elif region.region_id == selected_region_id:
+            editor_kind = EditorSelectionKind.PRIMARY
+        else:
+            editor_kind = None
+        if object_highlight is None and editor_kind is None:
+            continue
+        resolved.append(
+            ResolvedRegionSelection(
+                region_id=region.region_id,
+                editor_kind=editor_kind,
+                object_kind=(
+                    None
+                    if object_highlight is None
+                    else object_highlight.kind
+                ),
+                object_strength=(
+                    0.0
+                    if object_highlight is None
+                    else object_highlight.strength
+                ),
+                object_is_ancestor=bool(
+                    object_highlight is not None
+                    and object_highlight.is_ancestor
+                ),
+            )
+        )
+    return tuple(resolved)
+
+
+def region_display_label(region: RegionRecord) -> str:
+    """Return compact structural-first artist-facing hierarchy status."""
+    status = region.propagated_status
+    if region.structural_state is NodeState.SPLIT:
+        if status in {RegionStatus.ERROR, RegionStatus.ERROR_DESCENDANT}:
+            return "S-!"
+        if status in {RegionStatus.LOCKED, RegionStatus.LOCKED_DESCENDANT}:
+            return "S-L"
+        if status in {RegionStatus.OCCUPIED, RegionStatus.OCCUPIED_DESCENDANT}:
+            return "S-O"
+        return "S"
+    if status in {RegionStatus.ERROR, RegionStatus.ERROR_DESCENDANT}:
+        return "!"
+    if status in {RegionStatus.LOCKED, RegionStatus.LOCKED_DESCENDANT}:
+        return "L"
+    if region.structural_state is NodeState.OCCUPIED:
+        return "O"
+    return "F"
+
+
+def region_info_lines(region: RegionRecord) -> tuple[str, str, str, str]:
+    """Return the canonical detailed tier/address/geometry presentation."""
+    return (
+        f"Resolution tier: {region.size}",
+        f"Cell {region.cell_number} · R{region.row} C{region.column}",
+        f"Pixel: x={region.x}, y={region.y} · Size: {region.size}",
+        (
+            f"State: {region.structural_state.value} · "
+            f"Status: {region_display_label(region)}"
+        ),
+    )
 
 
 class AtlasCanvasController:
@@ -47,6 +178,7 @@ class AtlasCanvasController:
             or view_region.structural_state is not NodeState.SPLIT
         ):
             self.state.view_region_id = ""
+            self.state.selected_free_region_ids = ()
             self.state.request_refresh()
             return None
         return view_region
@@ -61,9 +193,14 @@ class AtlasCanvasController:
     ) -> RegionRecord | None:
         visible_ids = tuple(region.region_id for region in visible_regions)
         selected_id = self.state.canvas_selected_region_id
-        if selected_id not in visible_ids:
+        if selected_id in visible_ids:
+            if not self.state.canvas_selection_initialized:
+                self.state.canvas_selection_initialized = True
+                self.state.request_refresh()
+        elif selected_id or not self.state.canvas_selection_initialized:
             selected_id = visible_ids[0] if visible_ids else ""
             self.state.canvas_selected_region_id = selected_id
+            self.state.canvas_selection_initialized = True
             self.state.request_refresh()
         return next(
             (
@@ -74,17 +211,205 @@ class AtlasCanvasController:
             None,
         )
 
+    @staticmethod
+    def _is_free_merge_cell(region: RegionRecord) -> bool:
+        return bool(
+            region.structural_state is NodeState.FREE
+            and region.is_leaf
+            and not region.locked
+            and not region.error_message
+            and region.propagated_status is RegionStatus.FREE
+        )
+
+    def _normalize_free_selection(
+        self,
+        visible_regions: tuple[RegionRecord, ...],
+    ) -> tuple[RegionRecord, ...]:
+        by_id = {region.region_id: region for region in visible_regions}
+        selected = tuple(
+            by_id[region_id]
+            for region_id in self.state.selected_free_region_ids
+            if region_id in by_id
+            and self._is_free_merge_cell(by_id[region_id])
+        )
+        normalized_ids = tuple(region.region_id for region in selected)
+        if normalized_ids != self.state.selected_free_region_ids:
+            self.state.selected_free_region_ids = normalized_ids
+            self.state.request_refresh()
+        return selected
+
+    def _selected_free_merge_target(
+        self,
+        selected_free: tuple[RegionRecord, ...],
+    ) -> RegionRecord | None:
+        if len(selected_free) != 4:
+            return None
+        first = selected_free[0]
+        if (
+            not first.parent_region_id
+            or any(region.size != first.size for region in selected_free)
+            or any(
+                region.parent_region_id != first.parent_region_id
+                for region in selected_free
+            )
+        ):
+            return None
+        children = self.bridge.get_children(first.parent_region_id)
+        if (
+            len(children) != 4
+            or {child.region_id for child in children}
+            != {region.region_id for region in selected_free}
+            or not all(self._is_free_merge_cell(child) for child in children)
+        ):
+            return None
+        parent = self.bridge.find_region(first.parent_region_id)
+        return parent if self._can_merge(parent) else None
+
+    def _merge_selection_summary(
+        self,
+        selected_free: tuple[RegionRecord, ...],
+        target: RegionRecord | None,
+    ) -> str:
+        if not selected_free:
+            return ""
+        if target is not None:
+            return (
+                f"4 × {selected_free[0].size} FREE · "
+                f"Merge target: {target.size}"
+            )
+        return (
+            f"{len(selected_free)} FREE selected · "
+            "Merge Selected unavailable"
+        )
+
+    def _synchronize_active_owner(self, active_object) -> RegionRecord | None:
+        active_region = self.bridge.resolve_object_to_region(active_object)
+        active_uuid = "" if active_region is None else active_region.owner_uuid
+        if active_uuid != self.state.active_owner_uuid:
+            self.state.active_owner_uuid = active_uuid
+            self.state.request_refresh()
+        return active_region
+
+    def _object_highlights(
+        self,
+        visible_regions: tuple[RegionRecord, ...],
+        active_object,
+        selected_objects,
+    ) -> tuple[RegionObjectHighlight, ...]:
+        visible_ids = tuple(region.region_id for region in visible_regions)
+        active_region = self._synchronize_active_owner(active_object)
+        highlights: dict[str, RegionObjectHighlight] = {}
+        ranks = {
+            ObjectHighlightKind.CONTEXTUAL: 0,
+            ObjectHighlightKind.SELECTED: 1,
+            ObjectHighlightKind.ACTIVE: 2,
+        }
+
+        def add(obj, kind: ObjectHighlightKind) -> bool:
+            visible, is_ancestor = self.bridge.visible_region_for_object(
+                obj,
+                visible_ids,
+            )
+            if visible is None:
+                return False
+            current = highlights.get(visible.region_id)
+            if current is None or ranks[kind] > ranks[current.kind]:
+                highlights[visible.region_id] = RegionObjectHighlight(
+                    region_id=visible.region_id,
+                    kind=kind,
+                    strength=OBJECT_HIGHLIGHT_STRENGTH[kind],
+                    is_ancestor=is_ancestor,
+                )
+            return True
+
+        contextual_uuid = self.state.contextual_owner_uuid
+        if contextual_uuid:
+            contextual = self.bridge.resolve_uuid_to_object(contextual_uuid)
+            if contextual is None or not add(
+                contextual,
+                ObjectHighlightKind.CONTEXTUAL,
+            ):
+                self.state.contextual_owner_uuid = ""
+                self.state.request_refresh()
+
+        active_uuid = "" if active_region is None else active_region.owner_uuid
+        for obj in selected_objects:
+            data = getattr(obj, "adaptive_atlas", None)
+            owner_uuid = "" if data is None else data.allocation_id.strip()
+            if owner_uuid and owner_uuid != active_uuid:
+                add(obj, ObjectHighlightKind.SELECTED)
+        if active_region is not None:
+            add(active_object, ObjectHighlightKind.ACTIVE)
+
+        return tuple(
+            highlights[region_id]
+            for region_id in visible_ids
+            if region_id in highlights
+        )
+
     def snapshot(
         self,
         viewport_width: float,
         viewport_height: float,
+        active_object=None,
+        selected_objects=None,
     ) -> CanvasSnapshot:
         view_region = self._current_view_region()
         visible_regions = self.bridge.get_visible_regions(
             self.state.view_region_id
         )
         selected_region = self._selected_visible_region(visible_regions)
-        merge_target = self._merge_target(selected_region, view_region)
+        selected_free = self._normalize_free_selection(visible_regions)
+        free_merge_target = self._selected_free_merge_target(selected_free)
+        if selected_objects is None:
+            active_region, active_is_ancestor = self.bridge.visible_region_for_object(
+                active_object,
+                (region.region_id for region in visible_regions),
+            )
+            object_highlights = (
+                ()
+                if active_region is None
+                else (
+                    RegionObjectHighlight(
+                        active_region.region_id,
+                        ObjectHighlightKind.ACTIVE,
+                        OBJECT_HIGHLIGHT_STRENGTH[ObjectHighlightKind.ACTIVE],
+                        active_is_ancestor,
+                    ),
+                )
+            )
+        else:
+            object_highlights = self._object_highlights(
+                visible_regions,
+                active_object,
+                tuple(selected_objects),
+            )
+            active_highlight = next(
+                (
+                    item
+                    for item in object_highlights
+                    if item.kind is ObjectHighlightKind.ACTIVE
+                ),
+                None,
+            )
+            active_region = (
+                None
+                if active_highlight is None
+                else next(
+                    region
+                    for region in visible_regions
+                    if region.region_id == active_highlight.region_id
+                )
+            )
+            active_is_ancestor = bool(
+                active_highlight is not None and active_highlight.is_ancestor
+            )
+        merge_target = self._merge_target(
+            selected_region,
+            view_region,
+            selected_free,
+            free_merge_target,
+        )
         layout = compute_editor_layout(
             viewport_width,
             viewport_height,
@@ -110,6 +435,18 @@ class AtlasCanvasController:
             merge_enabled=self._can_merge(merge_target),
             merge_target_region_id=(
                 "" if merge_target is None else merge_target.region_id
+            ),
+            active_object_region_id=(
+                "" if active_region is None else active_region.region_id
+            ),
+            active_object_region_is_ancestor=active_is_ancestor,
+            object_highlights=object_highlights,
+            selected_free_region_ids=tuple(
+                region.region_id for region in selected_free
+            ),
+            merge_selected_summary=self._merge_selection_summary(
+                selected_free,
+                free_merge_target,
             ),
             status_message=self.state.status_message,
         )
@@ -138,7 +475,11 @@ class AtlasCanvasController:
         self,
         selected_region: RegionRecord | None,
         view_region: RegionRecord | None,
+        selected_free: tuple[RegionRecord, ...] = (),
+        free_merge_target: RegionRecord | None = None,
     ) -> RegionRecord | None:
+        if selected_free:
+            return free_merge_target
         if (
             selected_region is not None
             and selected_region.structural_state is NodeState.SPLIT
@@ -151,6 +492,8 @@ class AtlasCanvasController:
         layout: EditorLayout,
         x: float,
         y: float,
+        view_layer=None,
+        extend: bool = False,
     ) -> BridgeActionResult:
         """Select the region hit in the supplied rendered layout record."""
         region_id = layout.region_at(x, y)
@@ -167,13 +510,71 @@ class AtlasCanvasController:
                 "Region is not visible in the current Atlas canvas view.",
                 region_id,
             )
+        previous_selected_id = self.state.canvas_selected_region_id
+        label = region_display_label(selected)
+        if extend and self._is_free_merge_cell(selected):
+            selected_ids = list(self.state.selected_free_region_ids)
+            if not selected_ids and previous_selected_id != region_id:
+                previous = next(
+                    (
+                        region
+                        for region in visible
+                        if region.region_id == previous_selected_id
+                    ),
+                    None,
+                )
+                if previous is not None and self._is_free_merge_cell(previous):
+                    selected_ids.append(previous.region_id)
+            if region_id in selected_ids:
+                selected_ids.remove(region_id)
+                if self.state.canvas_selected_region_id == region_id:
+                    self.state.canvas_selected_region_id = (
+                        selected_ids[-1] if selected_ids else ""
+                    )
+            else:
+                selected_ids.append(region_id)
+                self.state.canvas_selected_region_id = region_id
+            self.state.canvas_selection_initialized = True
+            self.state.selected_free_region_ids = tuple(selected_ids)
+            selected_free = self._normalize_free_selection(visible)
+            target = self._selected_free_merge_target(selected_free)
+            self.state.status_message = self._merge_selection_summary(
+                selected_free,
+                target,
+            ) or f"Selected: {label} {selected.size}\N{SUPERSCRIPT TWO}"
+            self.state.request_refresh()
+            return BridgeActionResult(True, self.state.status_message, region_id)
+
         self.state.canvas_selected_region_id = region_id
+        self.state.canvas_selection_initialized = True
+        self.state.selected_free_region_ids = ()
         self.state.status_message = (
-            f"Selected: {selected.structural_state.value} "
-            f"{selected.size}\N{SUPERSCRIPT TWO}"
+            f"Selected: {label} {selected.size}\N{SUPERSCRIPT TWO}"
         )
         if selected.structural_state is NodeState.SPLIT:
             self.state.status_message += " — Enter to open"
+        elif (
+            selected.structural_state is NodeState.OCCUPIED
+            and selected.owner_uuid
+            and view_layer is not None
+        ):
+            activation = self.bridge.activate_owner(
+                selected.owner_uuid,
+                view_layer,
+                extend=extend,
+            )
+            if activation.success:
+                if not extend:
+                    self.state.contextual_owner_uuid = ""
+                self.state.status_message = activation.message
+            else:
+                self.state.status_message = activation.message
+                self.state.request_refresh()
+                return BridgeActionResult(
+                    False,
+                    activation.message,
+                    region_id,
+                )
         self.state.request_refresh()
         return BridgeActionResult(True, self.state.status_message, region_id)
 
@@ -208,6 +609,8 @@ class AtlasCanvasController:
 
         self.state.view_region_id = selected.region_id
         self.state.canvas_selected_region_id = ""
+        self.state.canvas_selection_initialized = False
+        self.state.selected_free_region_ids = ()
         children = self.bridge.get_visible_regions(selected.region_id)
         return self._navigation_result(
             True,
@@ -233,6 +636,7 @@ class AtlasCanvasController:
             )
 
         child_size = selected.size // 2
+        self.state.selected_free_region_ids = ()
         return self._navigation_result(
             True,
             (
@@ -248,8 +652,20 @@ class AtlasCanvasController:
         view_region = self._current_view_region()
         visible = self.bridge.get_visible_regions(self.state.view_region_id)
         selected = self._selected_visible_region(visible)
-        target = self._merge_target(selected, view_region)
+        selected_free = self._normalize_free_selection(visible)
+        free_merge_target = self._selected_free_merge_target(selected_free)
+        target = self._merge_target(
+            selected,
+            view_region,
+            selected_free,
+            free_merge_target,
+        )
         if target is None:
+            if selected_free:
+                return self._navigation_result(
+                    False,
+                    "Merge Selected requires exactly four canonical FREE siblings.",
+                )
             return self._navigation_result(
                 False,
                 "Select a split region or enter one before merging.",
@@ -267,6 +683,8 @@ class AtlasCanvasController:
         if target.region_id == self.state.view_region_id:
             self.state.view_region_id = self._parent_view_id(target)
         self.state.canvas_selected_region_id = target.region_id
+        self.state.canvas_selection_initialized = True
+        self.state.selected_free_region_ids = ()
         return self._navigation_result(
             True,
             f"Merged {target.size}\N{SUPERSCRIPT TWO} region.",
@@ -292,6 +710,8 @@ class AtlasCanvasController:
         if current is None:
             self.state.view_region_id = ""
             self.state.canvas_selected_region_id = ""
+            self.state.canvas_selection_initialized = False
+            self.state.selected_free_region_ids = ()
             return self._navigation_result(
                 False,
                 "Canvas view region no longer exists; returned to overview.",
@@ -300,6 +720,8 @@ class AtlasCanvasController:
         parent_view_id = self._parent_view_id(current)
         self.state.view_region_id = parent_view_id
         self.state.canvas_selected_region_id = current.region_id
+        self.state.canvas_selection_initialized = True
+        self.state.selected_free_region_ids = ()
         parent_view = (
             None
             if not parent_view_id

@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import bpy
 
-from ..core.allocation_models import NodeState, RegionStatus
+from ..core.allocation_models import NodeState
 from ..editor import (
     AtlasCanvasController,
     BlenderRegionBridge,
+    EditorSelectionKind,
+    ObjectHighlightKind,
     RegionBridgeError,
     ScreenRect,
     get_editor_state,
+    region_display_label,
+    region_info_lines,
+    resolve_region_selection_presentations,
 )
 
 
@@ -87,6 +92,33 @@ def notify_canvas_data_changed(scene) -> None:
                 operator._area.tag_redraw()
             except (AttributeError, ReferenceError):
                 pass
+
+
+def _selected_view_layer_objects(view_layer) -> tuple:
+    selected = []
+    try:
+        objects = tuple(view_layer.objects)
+    except (AttributeError, ReferenceError, TypeError):
+        objects = ()
+    for obj in objects:
+        try:
+            if obj.select_get(view_layer=view_layer):
+                selected.append(obj)
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            continue
+    return tuple(selected)
+
+
+def _selection_signature(view_layer) -> tuple[int, tuple[int, ...]]:
+    return (
+        _pointer(view_layer.objects.active),
+        tuple(
+            sorted(
+                _pointer(obj)
+                for obj in _selected_view_layer_objects(view_layer)
+            )
+        ),
+    )
 
 
 def _draw_rect(shader, batch_for_shader, rect, color) -> None:
@@ -177,16 +209,28 @@ def _draw_button(
 
 
 def _region_style(region):
-    status = region.propagated_status
-    if status in {RegionStatus.ERROR, RegionStatus.ERROR_DESCENDANT}:
-        return (0.55, 0.20, 0.08, 0.92), "!"
-    if status in {RegionStatus.LOCKED, RegionStatus.LOCKED_DESCENDANT}:
-        return (0.48, 0.10, 0.12, 0.92), "L"
-    if status in {RegionStatus.OCCUPIED, RegionStatus.OCCUPIED_DESCENDANT}:
-        return (0.12, 0.40, 0.25, 0.92), "O"
-    if region.structural_state is NodeState.SPLIT:
-        return (0.12, 0.28, 0.48, 0.92), "S"
-    return (0.16, 0.18, 0.21, 0.90), "F"
+    label = region_display_label(region)
+    colors = {
+        "S": (0.12, 0.28, 0.48, 0.92),
+        "S-O": (0.07, 0.40, 0.39, 0.92),
+        "S-L": (0.52, 0.12, 0.25, 0.92),
+        "S-!": (0.58, 0.22, 0.06, 0.94),
+        "O": (0.12, 0.40, 0.25, 0.92),
+        "L": (0.55, 0.06, 0.08, 0.94),
+        "!": (0.55, 0.20, 0.08, 0.92),
+        "F": (0.16, 0.18, 0.21, 0.90),
+    }
+    return colors[label], label
+
+
+def _inset_rect(rect, amount) -> ScreenRect:
+    inset = min(float(amount), rect.width * 0.25, rect.height * 0.25)
+    return ScreenRect(
+        rect.x + inset,
+        rect.y + inset,
+        max(0.0, rect.width - 2.0 * inset),
+        max(0.0, rect.height - 2.0 * inset),
+    )
 
 
 def _owner_name(region, scene) -> str:
@@ -197,6 +241,66 @@ def _owner_name(region, scene) -> str:
     except RegionBridgeError:
         owner = None
     return owner.name if owner is not None else region.owner_label or "Unresolved"
+
+
+def _draw_selection_presentation(
+    shader,
+    batch_for_shader,
+    blf,
+    rect,
+    presentation,
+) -> None:
+    """Draw one already-resolved visual selection treatment for one cell."""
+    if presentation.object_kind is not None:
+        inset = (
+            4.0
+            if presentation.editor_kind is EditorSelectionKind.PRIMARY
+            else 2.0
+        )
+        _draw_inner_border(
+            shader,
+            batch_for_shader,
+            _inset_rect(rect, inset),
+            (0.18, 0.90, 0.95, presentation.object_strength),
+            (
+                3.0
+                if presentation.object_kind is ObjectHighlightKind.ACTIVE
+                else 2.0
+            ),
+        )
+        marker = {
+            ObjectHighlightKind.ACTIVE: "A",
+            ObjectHighlightKind.SELECTED: "+",
+            ObjectHighlightKind.CONTEXTUAL: ".",
+        }[presentation.object_kind]
+        if presentation.object_is_ancestor:
+            marker += ">"
+        if rect.width >= 26.0 and rect.height >= 26.0:
+            _draw_text(
+                blf,
+                marker,
+                rect.right - (18.0 if len(marker) > 1 else 11.0),
+                rect.top - 12.0,
+                9,
+                (0.40, 1.0, 1.0, presentation.object_strength),
+            )
+
+    if presentation.editor_kind is EditorSelectionKind.FREE_GROUP:
+        _draw_inner_border(
+            shader,
+            batch_for_shader,
+            rect,
+            (1.0, 0.72, 0.16, 0.72),
+            2.0,
+        )
+    elif presentation.editor_kind is EditorSelectionKind.PRIMARY:
+        _draw_inner_border(
+            shader,
+            batch_for_shader,
+            rect,
+            (1.0, 0.72, 0.16, 1.0),
+            3.0,
+        )
 
 
 def _draw_canvas_snapshot(snapshot, scene) -> None:
@@ -210,8 +314,18 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
     try:
         gpu.state.blend_set("ALPHA")
         layout = snapshot.layout
-        _draw_rect(shader, batch_for_shader, layout.editor_rect, (0.035, 0.04, 0.05, 0.94))
-        _draw_outline(shader, batch_for_shader, layout.editor_rect, (0.35, 0.38, 0.43, 1.0))
+        _draw_rect(
+            shader,
+            batch_for_shader,
+            layout.editor_rect,
+            (0.035, 0.04, 0.05, 0.94),
+        )
+        _draw_outline(
+            shader,
+            batch_for_shader,
+            layout.editor_rect,
+            (0.35, 0.38, 0.43, 1.0),
+        )
         _draw_text(
             blf,
             "Adaptive Atlas",
@@ -242,12 +356,10 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
         )
 
         by_id = {region.region_id: region for region in snapshot.visible_regions}
-        selected_id = (
-            snapshot.selected_region.region_id
-            if snapshot.selected_region is not None
-            else ""
-        )
-        selected_rect = None
+        selection_presentations = {
+            item.region_id: item
+            for item in resolve_region_selection_presentations(snapshot)
+        }
         for cell in layout.visible_cell_rects:
             region = by_id[cell.region_id]
             fill, marker = _region_style(region)
@@ -258,9 +370,15 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
                 cell.screen_rect,
                 (0.48, 0.51, 0.56, 1.0),
             )
-            if cell.region_id == selected_id:
-                selected_rect = cell.screen_rect
-            if cell.screen_rect.width >= 18.0 and cell.screen_rect.height >= 18.0:
+            if cell.screen_rect.width >= 26.0 and cell.screen_rect.height >= 26.0:
+                _draw_text(
+                    blf,
+                    str(region.cell_number),
+                    cell.screen_rect.x + 4.0,
+                    cell.screen_rect.top - 12.0,
+                    9,
+                    (0.93, 0.95, 0.97, 1.0),
+                )
                 _draw_text(
                     blf,
                     marker,
@@ -268,15 +386,23 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
                     cell.screen_rect.y + 4.0,
                     10,
                 )
-
-        if selected_rect is not None:
-            _draw_inner_border(
-                shader,
-                batch_for_shader,
-                selected_rect,
-                (1.0, 0.72, 0.16, 1.0),
-                3.0,
-            )
+            elif cell.screen_rect.width >= 18.0 and cell.screen_rect.height >= 18.0:
+                _draw_text(
+                    blf,
+                    marker,
+                    cell.screen_rect.x + 3.0,
+                    cell.screen_rect.y + 3.0,
+                    9,
+                )
+            presentation = selection_presentations.get(cell.region_id)
+            if presentation is not None:
+                _draw_selection_presentation(
+                    shader,
+                    batch_for_shader,
+                    blf,
+                    cell.screen_rect,
+                    presentation,
+                )
 
         info = layout.info_rect
         selected = snapshot.selected_region
@@ -312,7 +438,11 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
             batch_for_shader,
             blf,
             buttons["MERGE"],
-            "Merge",
+            (
+                "Merge Selected"
+                if snapshot.selected_free_region_ids
+                else "Merge"
+            ),
             enabled=snapshot.merge_enabled,
         )
         if selected is None:
@@ -330,25 +460,41 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
                 10,
             )
         else:
+            tier_line, address_line, pixel_line, state_line = region_info_lines(
+                selected
+            )
             _draw_text(
                 blf,
-                (
-                    f"Selected: {selected.structural_state.value} "
-                    f"{selected.size}\N{SUPERSCRIPT TWO}"
-                ),
+                tier_line,
                 info.x + 2.0,
                 info.top - 14.0,
                 11,
             )
             _draw_text(
                 blf,
-                f"Position: {selected.x}, {selected.y}",
+                address_line,
                 info.x + 2.0,
                 info.top - 30.0,
                 10,
             )
+            _draw_text(
+                blf,
+                pixel_line,
+                info.x + 2.0,
+                info.top - 45.0,
+                9,
+            )
+            _draw_text(
+                blf,
+                state_line,
+                info.x + 2.0,
+                info.top - 60.0,
+                9,
+            )
             owner_name = _owner_name(selected, scene)
-            if (
+            if snapshot.merge_selected_summary:
+                detail = snapshot.merge_selected_summary
+            elif (
                 snapshot.status_message
                 and not snapshot.status_message.startswith("Selected:")
             ):
@@ -364,7 +510,7 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
                     blf,
                     detail[:34],
                     info.x + 2.0,
-                    info.top - 44.0,
+                    info.top - 75.0,
                     9,
                 )
     finally:
@@ -387,6 +533,9 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
     _region = None
     _scene_pointer = 0
     _snapshot = None
+    _timer = None
+    _window_manager = None
+    _last_selection_signature = (0, ())
 
     @classmethod
     def poll(cls, context):
@@ -442,6 +591,10 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         self._snapshot = controller.snapshot(
             context.region.width,
             context.region.height,
+            active_object=self._window.view_layer.objects.active,
+            selected_objects=_selected_view_layer_objects(
+                self._window.view_layer
+            ),
         )
         return controller, self._snapshot
 
@@ -456,6 +609,12 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
             return
 
     def _finish(self) -> None:
+        if self._timer is not None:
+            try:
+                self._window_manager.event_timer_remove(self._timer)
+            except (AttributeError, ReferenceError, RuntimeError, ValueError):
+                pass
+            self._timer = None
         if self._draw_handle is not None:
             try:
                 bpy.types.SpaceView3D.draw_handler_remove(
@@ -468,6 +627,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         if self._key is not None and _ACTIVE_CANVASES.get(self._key) is self:
             _ACTIVE_CANVASES.pop(self._key, None)
         self._running = False
+        self._window_manager = None
         try:
             self._area.tag_redraw()
         except (AttributeError, ReferenceError):
@@ -489,9 +649,13 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
 
         self._key = key
         self._window = context.window
+        self._window_manager = context.window_manager
         self._area = context.area
         self._region = context.region
         self._scene_pointer = _pointer(context.scene)
+        self._last_selection_signature = _selection_signature(
+            context.view_layer
+        )
         self._running = True
         try:
             self._draw_handle = bpy.types.SpaceView3D.draw_handler_add(
@@ -504,6 +668,15 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
             self._running = False
             self.report({"ERROR"}, f"Could not draw Atlas Editor: {error}")
             return {"CANCELLED"}
+        try:
+            self._timer = context.window_manager.event_timer_add(
+                0.2,
+                window=context.window,
+            )
+        except (ReferenceError, RuntimeError, ValueError) as error:
+            self._finish()
+            self.report({"ERROR"}, f"Could not monitor object selection: {error}")
+            return {"CANCELLED"}
         _ACTIVE_CANVASES[key] = self
         if not context.window_manager.modal_handler_add(self):
             self._finish()
@@ -513,9 +686,27 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        if not self._matches_owner(context) or not self._owner_still_exists():
+        if (
+            not self._running
+            or _pointer(context.window) != self._key[0]
+            or _pointer(self._window.scene) != self._scene_pointer
+            or not self._owner_still_exists()
+        ):
             self._finish()
             return {"CANCELLED"}
+
+        selection_signature = _selection_signature(self._window.view_layer)
+        if selection_signature != self._last_selection_signature:
+            self._last_selection_signature = selection_signature
+            self._snapshot = None
+            get_editor_state(self._window.scene).request_refresh()
+            try:
+                self._area.tag_redraw()
+            except (AttributeError, ReferenceError):
+                pass
+
+        if not self._matches_owner(context):
+            return {"PASS_THROUGH"}
 
         try:
             controller, snapshot = self._refresh_snapshot(context)
@@ -547,6 +738,8 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
                     snapshot.layout,
                     mouse_x,
                     mouse_y,
+                    view_layer=self._window.view_layer,
+                    extend=bool(event.shift),
                 )
             context.area.tag_redraw()
             return {"RUNNING_MODAL"}

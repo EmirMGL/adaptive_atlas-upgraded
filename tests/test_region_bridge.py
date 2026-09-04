@@ -106,6 +106,7 @@ class BlenderRegionBridgeTests(unittest.TestCase):
         self.assertEqual(4, len(children))
         owned = bridge.find_region(child.region_id)
         self.assertEqual("owner-a", bridge.get_owner_uuid(child.region_id))
+        self.assertEqual((225, 15, 1), (owned.cell_number, owned.row, owned.column))
         self.assertTrue(owned.locked)
         self.assertIs(owned.structural_state, NodeState.OCCUPIED)
         self.assertIs(owned.propagated_status, RegionStatus.LOCKED)
@@ -272,11 +273,15 @@ class BlenderRegionBridgeTests(unittest.TestCase):
             selected_region_id="region:r.0.1",
             canvas_selected_region_id="region:r.0",
             hovered_region_id="region:r.0.2",
+            selected_free_region_ids=("region:r.0.1", "region:r.0.2"),
+            active_owner_uuid="owner-active",
+            contextual_owner_uuid="owner-previous",
             status_message="Ready",
         )
 
         self.assertEqual(1, state.request_refresh())
         self.assertEqual(1, state.refresh_revision)
+        self.assertIsInstance(state.canvas_selection_initialized, bool)
         self.assertTrue(all(
             isinstance(getattr(state, name), str)
             for name in (
@@ -284,8 +289,14 @@ class BlenderRegionBridgeTests(unittest.TestCase):
                 "selected_region_id",
                 "canvas_selected_region_id",
                 "hovered_region_id",
+                "active_owner_uuid",
+                "contextual_owner_uuid",
                 "status_message",
             )
+        ))
+        self.assertTrue(all(
+            isinstance(region_id, str)
+            for region_id in state.selected_free_region_ids
         ))
 
 

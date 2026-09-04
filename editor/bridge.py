@@ -40,6 +40,9 @@ class RegionRecord:
     locked: bool = False
     error_message: str = ""
     is_leaf: bool = True
+    cell_number: int = 0
+    row: int = 0
+    column: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +114,9 @@ class BlenderRegionBridge:
         status = allocator.get_descendant_status(node.region_id)
         if status is None:
             raise RegionBridgeError(f"Region '{node.region_id}' is unavailable.")
+        grid_dimension = allocator.atlas_size // node.size
+        column = (node.x // node.size) + 1
+        row = grid_dimension - (node.y // node.size)
         return RegionRecord(
             region_id=node.region_id,
             parent_region_id=node.parent_region_id or "",
@@ -124,6 +130,9 @@ class BlenderRegionBridge:
             locked=node.locked,
             error_message=node.error_message,
             is_leaf=node.is_leaf,
+            cell_number=((row - 1) * grid_dimension) + column,
+            row=row,
+            column=column,
         )
 
     @staticmethod
@@ -208,7 +217,9 @@ class BlenderRegionBridge:
         if obj is None or not any(item is obj for item in self._scene.objects):
             return None
         data = getattr(obj, "adaptive_atlas", None)
-        owner_uuid = "" if data is None else data.allocation_id.strip()
+        if data is None or not data.enabled:
+            return None
+        owner_uuid = data.allocation_id.strip()
         if not owner_uuid:
             return None
         allocator = self._load_allocator()
@@ -216,6 +227,97 @@ class BlenderRegionBridge:
         if len(nodes) != 1 or self.resolve_uuid_to_object(owner_uuid) is not obj:
             return None
         return self._record(allocator, nodes[0])
+
+    @staticmethod
+    def _is_selected_in_view_layer(obj, view_layer) -> bool:
+        try:
+            return bool(obj.select_get(view_layer=view_layer))
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            return False
+
+    def activate_owner(
+        self,
+        owner_uuid: str,
+        view_layer,
+        *,
+        extend: bool = False,
+    ) -> BridgeActionResult:
+        """Apply normal- or Shift-click selection to one UUID owner."""
+        owner = self.resolve_uuid_to_object(owner_uuid)
+        if owner is None:
+            return self._failure(
+                "",
+                "Region owner UUID does not resolve to exactly one mesh object.",
+            )
+        if view_layer is None or not hasattr(view_layer, "objects"):
+            return self._failure("", "The owning View Layer is unavailable.")
+        if not any(item is owner for item in view_layer.objects):
+            return self._failure(
+                "",
+                "Region owner is not available in the owning View Layer.",
+            )
+        try:
+            owner_is_selected = self._is_selected_in_view_layer(
+                owner,
+                view_layer,
+            )
+            if extend and owner_is_selected:
+                owner.select_set(False, view_layer=view_layer)
+                if view_layer.objects.active is owner:
+                    replacement = next(
+                        (
+                            obj
+                            for obj in view_layer.objects
+                            if obj is not owner
+                            and self._is_selected_in_view_layer(
+                                obj,
+                                view_layer,
+                            )
+                        ),
+                        None,
+                    )
+                    view_layer.objects.active = replacement
+                return BridgeActionResult(
+                    True,
+                    f"Deselected owner: {owner.name}",
+                )
+
+            if not extend:
+                for obj in view_layer.objects:
+                    if self._is_selected_in_view_layer(obj, view_layer):
+                        obj.select_set(False, view_layer=view_layer)
+            owner.select_set(True, view_layer=view_layer)
+            view_layer.objects.active = owner
+        except (AttributeError, ReferenceError, RuntimeError, TypeError) as error:
+            return self._failure(
+                "",
+                f"Could not select the region owner: {error}",
+            )
+        return BridgeActionResult(
+            True,
+            (
+                f"Added owner to selection: {owner.name}"
+                if extend
+                else f"Selected owner: {owner.name}"
+            ),
+        )
+
+    def visible_region_for_object(
+        self,
+        obj,
+        visible_region_ids,
+    ) -> tuple[RegionRecord | None, bool]:
+        """Return an exact visible allocation or its nearest visible ancestor."""
+        allocated = self.resolve_object_to_region(obj)
+        if allocated is None:
+            return None, False
+        visible_ids = set(visible_region_ids)
+        candidate = allocated
+        while candidate is not None:
+            if candidate.region_id in visible_ids:
+                return candidate, candidate.region_id != allocated.region_id
+            candidate = self.get_parent(candidate.region_id)
+        return None, False
 
     def get_structural_state(self, region_id: str) -> NodeState | None:
         region = self.find_region(region_id)
