@@ -1,4 +1,4 @@
-"""Blender runtime for the compact, selection-only Atlas canvas."""
+"""Blender runtime for the compact, navigable Atlas canvas."""
 
 from __future__ import annotations
 
@@ -73,6 +73,22 @@ def shutdown_all_canvases() -> None:
     _ACTIVE_CANVASES.clear()
 
 
+def notify_canvas_data_changed(scene) -> None:
+    """Invalidate and redraw canvases that display this Scene's atlas data."""
+    scene_pointer = _pointer(scene)
+    get_editor_state(scene).request_refresh()
+    for operator in tuple(_ACTIVE_CANVASES.values()):
+        if (
+            getattr(operator, "_running", False)
+            and operator._scene_pointer == scene_pointer
+        ):
+            operator._snapshot = None
+            try:
+                operator._area.tag_redraw()
+            except (AttributeError, ReferenceError):
+                pass
+
+
 def _draw_rect(shader, batch_for_shader, rect, color) -> None:
     vertices = (
         (rect.x, rect.y),
@@ -143,18 +159,33 @@ def _draw_text(blf, text, x, y, size=11, color=(0.9, 0.9, 0.9, 1.0)) -> None:
     blf.draw(font_id, text)
 
 
+def _draw_button(
+    shader,
+    batch_for_shader,
+    blf,
+    rect,
+    label,
+    *,
+    enabled,
+) -> None:
+    fill = (0.15, 0.18, 0.22, 0.96) if enabled else (0.08, 0.09, 0.11, 0.85)
+    outline = (0.46, 0.50, 0.57, 1.0) if enabled else (0.22, 0.24, 0.28, 1.0)
+    text_color = (0.9, 0.92, 0.95, 1.0) if enabled else (0.42, 0.44, 0.48, 1.0)
+    _draw_rect(shader, batch_for_shader, rect, fill)
+    _draw_outline(shader, batch_for_shader, rect, outline)
+    _draw_text(blf, label, rect.x + 7.0, rect.y + 5.0, 10, text_color)
+
+
 def _region_style(region):
-    if (
-        region.error_message
-        or region.propagated_status is RegionStatus.ERROR_DESCENDANT
-    ):
+    status = region.propagated_status
+    if status in {RegionStatus.ERROR, RegionStatus.ERROR_DESCENDANT}:
         return (0.55, 0.20, 0.08, 0.92), "!"
-    if region.locked or region.propagated_status is RegionStatus.LOCKED_DESCENDANT:
+    if status in {RegionStatus.LOCKED, RegionStatus.LOCKED_DESCENDANT}:
         return (0.48, 0.10, 0.12, 0.92), "L"
+    if status in {RegionStatus.OCCUPIED, RegionStatus.OCCUPIED_DESCENDANT}:
+        return (0.12, 0.40, 0.25, 0.92), "O"
     if region.structural_state is NodeState.SPLIT:
         return (0.12, 0.28, 0.48, 0.92), "S"
-    if region.structural_state is NodeState.OCCUPIED:
-        return (0.12, 0.40, 0.25, 0.92), "O"
     return (0.16, 0.18, 0.21, 0.90), "F"
 
 
@@ -189,10 +220,26 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
             12,
         )
 
-        close_rect = layout.button_rects[0].screen_rect
+        buttons = {
+            button.action: button.screen_rect
+            for button in layout.button_rects
+        }
+        close_rect = buttons["CLOSE"]
         _draw_rect(shader, batch_for_shader, close_rect, (0.24, 0.08, 0.09, 0.95))
         _draw_outline(shader, batch_for_shader, close_rect, (0.7, 0.25, 0.27, 1.0))
         _draw_text(blf, "X", close_rect.x + 7.0, close_rect.y + 5.0, 11)
+
+        breadcrumb = " > ".join(
+            item.label.replace(" Region", "") for item in snapshot.breadcrumbs
+        )
+        _draw_text(
+            blf,
+            breadcrumb[:42],
+            layout.breadcrumb_rect.x + 2.0,
+            layout.breadcrumb_rect.y + 4.0,
+            9,
+            (0.70, 0.74, 0.80, 1.0),
+        )
 
         by_id = {region.region_id: region for region in snapshot.visible_regions}
         selected_id = (
@@ -233,9 +280,39 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
 
         info = layout.info_rect
         selected = snapshot.selected_region
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["BACK"],
+            "← Back",
+            enabled=bool(snapshot.view_region_id),
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["ENTER"],
+            "Enter",
+            enabled=(
+                selected is not None
+                and selected.structural_state is NodeState.SPLIT
+            ),
+        )
         if selected is None:
-            _draw_text(blf, "No region selected", info.x + 2.0, info.top - 14.0)
-            _draw_text(blf, "Click a cell to select", info.x + 2.0, info.y + 5.0, 10)
+            _draw_text(
+                blf,
+                "No region selected",
+                info.x + 2.0,
+                info.top - 14.0,
+            )
+            _draw_text(
+                blf,
+                "Click a cell to select",
+                info.x + 2.0,
+                info.top - 31.0,
+                10,
+            )
         else:
             _draw_text(
                 blf,
@@ -251,38 +328,36 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
                 blf,
                 f"Position: {selected.x}, {selected.y}",
                 info.x + 2.0,
-                info.top - 29.0,
+                info.top - 30.0,
                 10,
             )
             owner_name = _owner_name(selected, scene)
-            detail = (
-                f"Owner: {owner_name[:24]}"
-                if owner_name
-                else snapshot.status_message
-            )
-            if detail and not detail.startswith("Selected:"):
+            if (
+                snapshot.status_message
+                and not snapshot.status_message.startswith("Selected:")
+            ):
+                detail = snapshot.status_message
+            elif owner_name:
+                detail = f"Owner: {owner_name[:24]}"
+            elif selected.structural_state is NodeState.SPLIT:
+                detail = "Enter: Open split region"
+            else:
+                detail = "Click: Select region"
+            if detail:
                 _draw_text(
                     blf,
                     detail[:34],
                     info.x + 2.0,
-                    info.top - 42.0,
+                    info.top - 44.0,
                     9,
                 )
-            _draw_text(
-                blf,
-                "Click: Select region",
-                info.x + 2.0,
-                info.y + 2.0,
-                9,
-                (0.68, 0.70, 0.74, 1.0),
-            )
     finally:
         gpu.state.line_width_set(previous_line_width)
         gpu.state.blend_set(previous_blend)
 
 
 class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
-    """Own one selection-only canvas in the exact invoking 3D View region."""
+    """Own one navigable canvas in the exact invoking 3D View region."""
 
     bl_idname = "adaptive_atlas.canvas_modal"
     bl_label = "Adaptive Atlas Canvas"
@@ -439,16 +514,21 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         inside = snapshot.layout.editor_rect.contains(mouse_x, mouse_y)
 
         if event.type == "LEFTMOUSE" and event.value == "PRESS" and inside:
-            if snapshot.layout.button_at(mouse_x, mouse_y) == "CLOSE":
+            action = snapshot.layout.button_at(mouse_x, mouse_y)
+            if action == "CLOSE":
                 self._finish()
                 return {"FINISHED"}
-            result = controller.select_from_layout(
-                snapshot.layout,
-                mouse_x,
-                mouse_y,
-            )
-            if result.success:
-                context.area.tag_redraw()
+            if action == "BACK":
+                controller.back()
+            elif action == "ENTER":
+                controller.enter_selected()
+            else:
+                controller.select_from_layout(
+                    snapshot.layout,
+                    mouse_x,
+                    mouse_y,
+                )
+            context.area.tag_redraw()
             return {"RUNNING_MODAL"}
 
         if event.type in _POINTER_EVENTS and inside:
@@ -467,7 +547,7 @@ class ADAPTIVEATLAS_OT_open_canvas(bpy.types.Operator):
 
     bl_idname = "adaptive_atlas.open_canvas"
     bl_label = "Open Atlas Editor"
-    bl_description = "Open the selection-only Atlas canvas in this 3D View"
+    bl_description = "Open the navigable Atlas canvas in this 3D View"
     bl_options = {"INTERNAL"}
 
     @classmethod

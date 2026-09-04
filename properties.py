@@ -18,11 +18,34 @@ from .core.constants import (
     DEFAULT_MINIMUM_REGION_SIZE,
     DEFAULT_PADDING_PIXELS,
 )
+from .utils.property_sync import lock_update_is_suppressed
 
 
 def _ensure_identifier_when_enabled(allocation, _context) -> None:
     if allocation.enabled and not allocation.allocation_id:
         allocation.allocation_id = uuid.uuid4().hex
+
+
+def _synchronize_lock_when_changed(allocation, context) -> None:
+    """Route checkbox edits through the canonical allocation backend."""
+    if lock_update_is_suppressed(allocation):
+        return
+    owner = getattr(allocation, "id_data", None)
+    scene = getattr(context, "scene", None) if context is not None else None
+    if (
+        owner is None
+        or scene is None
+        or not any(item is owner for item in scene.objects)
+    ):
+        return
+
+    from .operators.allocation import synchronize_lock_property_change
+
+    synchronize_lock_property_change(
+        scene,
+        owner,
+        bool(allocation.locked),
+    )
 
 
 def ensure_object_allocation_id(obj) -> str:
@@ -168,6 +191,7 @@ class ADAPTIVEATLAS_PG_object_allocation(bpy.types.PropertyGroup):
         name="Locked",
         description="Keep a valid assigned rectangle fixed during repacking",
         default=False,
+        update=_synchronize_lock_when_changed,
     )
 
     assigned_x: IntProperty(name="Assigned X", default=-1, min=-1)

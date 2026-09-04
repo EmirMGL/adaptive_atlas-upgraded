@@ -28,7 +28,12 @@ def _execute_safely(operator, context, callback):
         result = callback(RegionInspectorController(context.scene, state))
     except RegionBridgeError as error:
         result = BridgeActionResult(False, str(error))
-    return _report_result(operator, state, result)
+    outcome = _report_result(operator, state, result)
+    if result.success:
+        from .canvas import notify_canvas_data_changed
+
+        notify_canvas_data_changed(context.scene)
+    return outcome
 
 
 class ADAPTIVEATLAS_OT_inspector_select_region(bpy.types.Operator):

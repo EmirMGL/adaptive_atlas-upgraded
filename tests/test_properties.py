@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 import unittest
@@ -103,6 +105,31 @@ class PropertyModelTests(unittest.TestCase):
                 raise AssertionError(f"Class not registered: {class_type.__name__}")
             cls.registered.remove(class_type)
 
+        class _OperatorCallable:
+            def __init__(self, identifier):
+                self.identifier = identifier
+
+            def get_rna_type(self):
+                return SimpleNamespace(identifier=self.identifier)
+
+        class _OperatorNamespace:
+            def __init__(self, namespace):
+                self.namespace = namespace
+
+            def __getattr__(self, operator_name):
+                bl_idname = f"{self.namespace}.{operator_name}"
+                if not any(
+                    getattr(registered, "bl_idname", None) == bl_idname
+                    for registered in cls.registered
+                ):
+                    raise AttributeError(bl_idname)
+                identifier = f"{self.namespace.upper()}_OT_{operator_name}"
+                return _OperatorCallable(identifier)
+
+        class _OperatorRegistry:
+            def __getattr__(self, namespace):
+                return _OperatorNamespace(namespace)
+
         bpy.types = SimpleNamespace(
             PropertyGroup=_PropertyGroup,
             Operator=_Operator,
@@ -115,6 +142,7 @@ class PropertyModelTests(unittest.TestCase):
             register_class=register_class,
             unregister_class=unregister_class,
         )
+        bpy.ops = _OperatorRegistry()
         sys.modules["bpy"] = bpy
         sys.modules["bpy.props"] = bpy_props
 
@@ -173,6 +201,152 @@ class PropertyModelTests(unittest.TestCase):
             self.assertTrue(hasattr(_Object, "adaptive_atlas"))
             self.extension.unregister()
             self.assertEqual([], self.registered)
+
+    def test_canvas_visual_style_uses_propagated_status_priority(self):
+        self.extension.register()
+        canvas_module = importlib.import_module(
+            "adaptive_atlas.operators.canvas"
+        )
+        models = importlib.import_module(
+            "adaptive_atlas.core.allocation_models"
+        )
+
+        cases = (
+            (models.RegionStatus.ERROR, "!"),
+            (models.RegionStatus.ERROR_DESCENDANT, "!"),
+            (models.RegionStatus.LOCKED, "L"),
+            (models.RegionStatus.LOCKED_DESCENDANT, "L"),
+            (models.RegionStatus.OCCUPIED, "O"),
+            (models.RegionStatus.OCCUPIED_DESCENDANT, "O"),
+            (models.RegionStatus.FREE, "S"),
+        )
+        colors = {}
+        for status, expected_marker in cases:
+            region = SimpleNamespace(
+                structural_state=models.NodeState.SPLIT,
+                propagated_status=status,
+            )
+            color, marker = canvas_module._region_style(region)
+            self.assertEqual(expected_marker, marker)
+            colors[expected_marker] = color
+
+        self.assertEqual(4, len(colors))
+
+    def test_checkbox_and_lock_operators_share_authoritative_state_and_redraw(self):
+        self.extension.register()
+        scene = _Scene()
+        obj = _Object("Lock Owner")
+        scene.objects = [obj]
+        obj.adaptive_atlas.enabled = True
+        obj.adaptive_atlas.requested_resolution = 256
+
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        allocation_module = importlib.import_module(
+            "adaptive_atlas.operators.allocation"
+        )
+        canvas_module = importlib.import_module(
+            "adaptive_atlas.operators.canvas"
+        )
+        properties_module = importlib.import_module("adaptive_atlas.properties")
+        allocator_module = importlib.import_module(
+            "adaptive_atlas.core.allocator"
+        )
+        editor_module = importlib.import_module("adaptive_atlas.editor")
+        context = SimpleNamespace(scene=scene, selected_objects=[obj])
+
+        pack = allocation_module.ADAPTIVEATLAS_OT_pack_allocations()
+        self.assertEqual({"FINISHED"}, pack.execute(context))
+
+        class RedrawArea:
+            def __init__(self):
+                self.redraws = 0
+
+            def tag_redraw(self):
+                self.redraws += 1
+
+        area = RedrawArea()
+        running_canvas = SimpleNamespace(
+            _running=True,
+            _scene_pointer=canvas_module._pointer(scene),
+            _snapshot=object(),
+            _area=area,
+        )
+        canvas_key = (101, 202, 303)
+        canvas_module._ACTIVE_CANVASES[canvas_key] = running_canvas
+        state = editor_module.get_editor_state(scene)
+        revision_before = state.refresh_revision
+
+        try:
+            # The fake property descriptor has no Blender context, so invoke the
+            # same update callback Blender supplies after changing the checkbox.
+            obj.adaptive_atlas.locked = True
+            properties_module._synchronize_lock_when_changed(
+                obj.adaptive_atlas,
+                SimpleNamespace(scene=scene),
+            )
+            allocator = allocator_module.HierarchicalAtlasAllocator.from_json(
+                scene.adaptive_atlas.region_state_json
+            )
+            node = allocator.find_node(obj.adaptive_atlas.allocation_id)
+            self.assertTrue(obj.adaptive_atlas.locked)
+            self.assertTrue(node.locked)
+            self.assertIsNone(running_canvas._snapshot)
+            self.assertEqual(1, area.redraws)
+            self.assertEqual(revision_before + 1, state.refresh_revision)
+
+            running_canvas._snapshot = object()
+            unlock = allocation_module.ADAPTIVEATLAS_OT_unlock_selected()
+            self.assertEqual({"FINISHED"}, unlock.execute(context))
+            allocator = allocator_module.HierarchicalAtlasAllocator.from_json(
+                scene.adaptive_atlas.region_state_json
+            )
+            node = allocator.find_node(obj.adaptive_atlas.allocation_id)
+            self.assertFalse(obj.adaptive_atlas.locked)
+            self.assertFalse(node.locked)
+            self.assertIsNone(running_canvas._snapshot)
+            self.assertEqual(2, area.redraws)
+            self.assertEqual(revision_before + 2, state.refresh_revision)
+
+            lock = allocation_module.ADAPTIVEATLAS_OT_lock_selected()
+            self.assertEqual({"FINISHED"}, lock.execute(context))
+            allocator = allocator_module.HierarchicalAtlasAllocator.from_json(
+                scene.adaptive_atlas.region_state_json
+            )
+            self.assertTrue(
+                allocator.find_node(obj.adaptive_atlas.allocation_id).locked
+            )
+            self.assertEqual(3, area.redraws)
+        finally:
+            canvas_module._ACTIVE_CANVASES.pop(canvas_key, None)
+
+    def test_blender_helper_queries_the_callable_operator_registry(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.objects = []
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
+        self.assertEqual(
+            {"FINISHED"},
+            initialize.execute(SimpleNamespace(scene=scene)),
+        )
+        sys.modules["bpy"].context = SimpleNamespace(scene=scene)
+
+        helper_path = (
+            Path(__file__).parents[1]
+            / "scripts"
+            / "blender_acceptance_0_2_5.py"
+        )
+        spec = importlib.util.spec_from_file_location(
+            "adaptive_atlas_acceptance_0_2_5",
+            helper_path,
+        )
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        self.assertEqual((), helper.unavailable_operator_paths())
+        helper.main()
+        self.assertEqual(0, helper.FAILED)
+        self.assertGreater(helper.PASSED, 0)
 
     def test_objects_hold_independent_allocation_data(self):
         self.extension.register()

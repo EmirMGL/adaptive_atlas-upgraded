@@ -1,4 +1,4 @@
-"""Pure tests for the milestone 0.2.4 selection-only Atlas canvas."""
+"""Pure tests for the milestone 0.2.5 navigable Atlas canvas."""
 
 from __future__ import annotations
 
@@ -68,9 +68,19 @@ class CanvasLayoutTests(unittest.TestCase):
                 cell.region_id,
                 snapshot.layout.region_at(*cell.screen_rect.center),
             )
-        close = snapshot.layout.button_rects[0]
-        self.assertEqual("CLOSE", snapshot.layout.button_at(*close.screen_rect.center))
-        self.assertEqual("", snapshot.layout.region_at(*close.screen_rect.center))
+        buttons = {
+            button.action: button for button in snapshot.layout.button_rects
+        }
+        self.assertEqual({"CLOSE", "BACK", "ENTER"}, set(buttons))
+        for action, button in buttons.items():
+            self.assertEqual(
+                action,
+                snapshot.layout.button_at(*button.screen_rect.center),
+            )
+            self.assertEqual(
+                "",
+                snapshot.layout.region_at(*button.screen_rect.center),
+            )
 
     def test_selection_changes_only_transient_state(self):
         allocator = HierarchicalAtlasAllocator(512, 32, 256)
@@ -121,34 +131,185 @@ class CanvasLayoutTests(unittest.TestCase):
         self.assertEqual("Saved Object", occupied.owner_label)
         self.assertEqual(saved_json, scene.adaptive_atlas.region_state_json)
 
-    def test_stale_inspector_view_cannot_hide_occupied_overview_regions(self):
+    def test_canvas_enters_direct_children_and_backs_one_level(self):
         allocator = HierarchicalAtlasAllocator(512, 32, 256)
         parent = allocator.find_region_by_geometry(256, 256, 256)
         self.assertTrue(allocator.split_region(parent.region_id).success)
-        occupied = allocator.find_region_by_geometry(0, 0, 256)
-        self.assertTrue(
-            allocator.reserve_region(occupied.region_id, "visible-owner").success
-        )
+        split_child = allocator.find_region_by_geometry(256, 256, 128)
+        self.assertTrue(allocator.split_region(split_child.region_id).success)
         scene = _scene(allocator)
-        state = EditorState(view_region_id=parent.region_id)
+        state = EditorState()
+        controller = AtlasCanvasController(scene, state)
+        persistent_before = scene.adaptive_atlas.region_state_json
 
-        snapshot = AtlasCanvasController(scene, state).snapshot(1200, 800)
+        overview = controller.snapshot(1200, 800)
+        parent_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == parent.region_id
+        )
+        self.assertTrue(
+            controller.select_from_layout(
+                overview.layout,
+                *parent_cell.screen_rect.center,
+            ).success
+        )
+        self.assertIn("Enter to open", state.status_message)
+        entered_parent = controller.enter_selected()
+        children_128 = controller.snapshot(1200, 800)
 
-        self.assertEqual(4, len(snapshot.visible_regions))
-        occupied_record = next(
-            region
-            for region in snapshot.visible_regions
-            if region.region_id == occupied.region_id
-        )
-        split_record = next(
-            region
-            for region in snapshot.visible_regions
-            if region.region_id == parent.region_id
-        )
-        self.assertIs(NodeState.OCCUPIED, occupied_record.structural_state)
-        self.assertIs(RegionStatus.OCCUPIED, occupied_record.propagated_status)
-        self.assertIs(NodeState.SPLIT, split_record.structural_state)
+        self.assertTrue(entered_parent.success)
         self.assertEqual(parent.region_id, state.view_region_id)
+        self.assertEqual(4, len(children_128.visible_regions))
+        self.assertEqual(
+            {node.region_id for node in allocator.get_children(parent.region_id)},
+            {record.region_id for record in children_128.visible_regions},
+        )
+        self.assertEqual(
+            ["Atlas 512", "256 Region"],
+            [item.label for item in children_128.breadcrumbs],
+        )
+        self.assertEqual(
+            children_128.layout.canvas_rect.x,
+            min(
+                cell.screen_rect.x
+                for cell in children_128.layout.visible_cell_rects
+            ),
+        )
+        self.assertEqual(
+            children_128.layout.canvas_rect.y,
+            min(
+                cell.screen_rect.y
+                for cell in children_128.layout.visible_cell_rects
+            ),
+        )
+        self.assertEqual(
+            children_128.layout.canvas_rect.right,
+            max(
+                cell.screen_rect.right
+                for cell in children_128.layout.visible_cell_rects
+            ),
+        )
+        self.assertEqual(
+            children_128.layout.canvas_rect.top,
+            max(
+                cell.screen_rect.top
+                for cell in children_128.layout.visible_cell_rects
+            ),
+        )
+
+        split_cell = next(
+            cell
+            for cell in children_128.layout.visible_cell_rects
+            if cell.region_id == split_child.region_id
+        )
+        self.assertTrue(
+            controller.select_from_layout(
+                children_128.layout,
+                *split_cell.screen_rect.center,
+            ).success
+        )
+        self.assertTrue(controller.enter_selected().success)
+        children_64 = controller.snapshot(1200, 800)
+
+        self.assertEqual(split_child.region_id, state.view_region_id)
+        self.assertEqual(4, len(children_64.visible_regions))
+        self.assertTrue(
+            all(item.size == 64 for item in children_64.visible_regions)
+        )
+        self.assertEqual(
+            ["Atlas 512", "256 Region", "128 Region"],
+            [item.label for item in children_64.breadcrumbs],
+        )
+
+        self.assertTrue(controller.back().success)
+        back_to_128 = controller.snapshot(1200, 800)
+        self.assertEqual(parent.region_id, state.view_region_id)
+        self.assertEqual(split_child.region_id, back_to_128.selected_region.region_id)
+
+        self.assertTrue(controller.back().success)
+        back_to_overview = controller.snapshot(1200, 800)
+        self.assertEqual("", state.view_region_id)
+        self.assertEqual(parent.region_id, back_to_overview.selected_region.region_id)
+        self.assertEqual(
+            ["Atlas 512"],
+            [item.label for item in back_to_overview.breadcrumbs],
+        )
+        self.assertEqual(persistent_before, scene.adaptive_atlas.region_state_json)
+
+    def test_enter_rejects_leaf_and_back_at_overview_without_mutation(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        scene = _scene(allocator)
+        state = EditorState()
+        controller = AtlasCanvasController(scene, state)
+        persistent_before = scene.adaptive_atlas.region_state_json
+
+        controller.snapshot(1200, 800)
+        enter_result = controller.enter_selected()
+        back_result = controller.back()
+
+        self.assertFalse(enter_result.success)
+        self.assertFalse(back_result.success)
+        self.assertEqual("", state.view_region_id)
+        self.assertEqual(persistent_before, scene.adaptive_atlas.region_state_json)
+
+    def test_entered_view_refreshes_authoritative_propagated_statuses(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        parent = allocator.find_region_by_geometry(256, 256, 256)
+        self.assertTrue(allocator.split_region(parent.region_id).success)
+
+        locked_parent = allocator.find_region_by_geometry(256, 256, 128)
+        self.assertTrue(allocator.split_region(locked_parent.region_id).success)
+        locked_leaf = allocator.find_region_by_geometry(256, 256, 64)
+        self.assertTrue(
+            allocator.reserve_region(locked_leaf.region_id, "locked").success
+        )
+        self.assertTrue(
+            allocator.set_region_locked(locked_leaf.region_id, True).success
+        )
+
+        occupied_leaf = allocator.find_region_by_geometry(384, 256, 128)
+        self.assertTrue(
+            allocator.reserve_region(occupied_leaf.region_id, "occupied").success
+        )
+
+        occupied_parent = allocator.find_region_by_geometry(256, 384, 128)
+        self.assertTrue(allocator.split_region(occupied_parent.region_id).success)
+        occupied_child = allocator.find_region_by_geometry(256, 384, 64)
+        self.assertTrue(
+            allocator.reserve_region(
+                occupied_child.region_id,
+                "occupied-descendant",
+            ).success
+        )
+
+        state = EditorState(view_region_id=parent.region_id)
+        snapshot = AtlasCanvasController(
+            _scene(allocator),
+            state,
+        ).snapshot(1200, 800)
+        by_id = {region.region_id: region for region in snapshot.visible_regions}
+
+        self.assertIs(
+            RegionStatus.LOCKED_DESCENDANT,
+            by_id[locked_parent.region_id].propagated_status,
+        )
+        self.assertIs(
+            RegionStatus.OCCUPIED,
+            by_id[occupied_leaf.region_id].propagated_status,
+        )
+        self.assertIs(
+            RegionStatus.OCCUPIED_DESCENDANT,
+            by_id[occupied_parent.region_id].propagated_status,
+        )
+
+    def test_invalid_saved_view_returns_to_overview(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        state = EditorState(view_region_id="region:missing")
+        snapshot = AtlasCanvasController(_scene(allocator), state).snapshot(1200, 800)
+
+        self.assertEqual("", state.view_region_id)
+        self.assertEqual(4, len(snapshot.visible_regions))
 
     def test_small_viewport_clamps_without_leaving_the_region(self):
         allocator = HierarchicalAtlasAllocator(512, 32, 256)

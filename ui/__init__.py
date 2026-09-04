@@ -335,7 +335,9 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             text=resolution_text,
         )
         box.prop(allocation, "allocation_mode")
-        box.prop(allocation, "locked")
+        lock_row = box.row()
+        lock_row.enabled = allocation.allocation_state == "ALLOCATED"
+        lock_row.prop(allocation, "locked")
 
         if allocation.allocation_state == "ALLOCATED":
             box.label(

@@ -1,12 +1,31 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.4 adds the first compact graphical Atlas canvas over the
-stable 0.2.3 region inspector and 0.2.2 Blender region bridge.
+atlases. Version 0.2.5 adds hierarchy navigation to the compact graphical Atlas
+canvas built in 0.2.4.
 
-No graphical hierarchy navigation or allocation actions, UV processing,
+No graphical allocation actions, object synchronization, UV processing,
 material processing, image creation, baking, atlas material, or optimized mesh
 output is included in this release.
+
+## 0.2.5 hierarchy navigation
+
+- A selected split region can be opened with the visible **Enter** button.
+- An entered split parent displays only its four direct children; deeper
+  descendants remain summarized until deliberately entered.
+- The visible **Back** button moves exactly one artist-visible hierarchy level
+  upward and reselects the region that was just left.
+- A compact breadcrumb reports the current context, such as
+  `Atlas 2048 > 256 > 128`.
+- Every visible region uses authoritative propagated visual priority:
+  error/conflict, then locked, then occupied, then an empty split/free state.
+  A split container is blue only while its complete subtree is effectively
+  free.
+- Selection, Enter, Back, breadcrumbs, and hierarchy queries remain transient
+  and do not alter persistent atlas data.
+- `scripts/blender_acceptance_0_2_5.py` performs Blender-side registration,
+  schema, canonical-hitbox, navigation, breadcrumb, direct-child, and
+  non-mutation checks before printing the short manual UI checklist.
 
 ## 0.2.4 selection-only Atlas canvas
 
@@ -143,7 +162,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.4.zip`.
+4. Select `adaptive_atlas-0.2.5.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
@@ -171,7 +190,10 @@ coordinates are not stored or calculated.
     appear in Blender's system console.
 
 The ordinary-widget inspector retains its accepted split/merge/lock/free
-controls. The graphical canvas intentionally performs selection only in 0.2.4.
+controls. The graphical canvas adds navigation only in 0.2.5.
+The existing object **Locked** checkbox and **Lock Selected** / **Unlock
+Selected** operators share the same transactional hierarchy update, and an
+open canvas redraws immediately after those authoritative lock changes.
 
 ## Automated tests
 
@@ -195,10 +217,10 @@ rules, and lock validity.
 - `operators/__init__.py`: validated project-setting operators and registration.
 - `operators/allocation.py`: Blender-to-core transactional bridge.
 - `operators/canvas.py`: owning-context modal lifecycle, drawing, selection,
-  Close handling, and viewport pass-through.
+  hierarchy navigation, Close handling, and viewport pass-through.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
-- `editor/canvas.py`: pure selection-only canvas controller.
+- `editor/canvas.py`: pure selection and hierarchy-navigation controller.
 - `core/allocation_models.py`: request/result, structural state, and propagated
   status contracts.
 - `core/allocator.py`: stable region quadtree, split/merge/reserve/move,
@@ -208,9 +230,10 @@ rules, and lock validity.
 
 ## Intentional limitations
 
-- The graphical Atlas Editor is selection-only: no canvas drill-down, Back,
-  breadcrumbs, split/merge, object synchronization, assignment, double-click
-  actions, dragging, resizing, or keyboard shortcuts are implemented yet.
+- The graphical Atlas Editor supports selection and explicit Enter/Back
+  hierarchy navigation. Split/merge, object synchronization, assignment,
+  double-click actions, dragging, resizing, and keyboard shortcuts are not
+  implemented yet.
 - Manual region operations currently have core APIs and a non-visual Blender
   assignment bridge, but no end-user split/merge/assignment controls.
 - Auto resolution sizing is stored but not calculated; unlocked Auto requests

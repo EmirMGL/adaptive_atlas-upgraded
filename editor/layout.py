@@ -1,4 +1,4 @@
-"""Canonical screen-space geometry for the selection-only Atlas canvas."""
+"""Canonical screen-space geometry for the navigable Atlas canvas."""
 
 from __future__ import annotations
 
@@ -12,7 +12,10 @@ MAX_EDITOR_WIDTH = 336.0
 VIEWPORT_MARGIN = 16.0
 PANEL_PADDING = 8.0
 HEADER_HEIGHT = 26.0
-INFO_HEIGHT = 58.0
+BREADCRUMB_HEIGHT = 20.0
+INFO_HEIGHT = 72.0
+BUTTON_HEIGHT = 20.0
+BUTTON_GAP = 6.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +65,7 @@ class EditorLayout:
 
     editor_rect: ScreenRect
     header_rect: ScreenRect
+    breadcrumb_rect: ScreenRect
     canvas_rect: ScreenRect
     info_rect: ScreenRect
     button_rects: tuple[CanvasButtonLayout, ...]
@@ -85,7 +89,11 @@ def _editor_width(viewport_width: float, viewport_height: float) -> float:
     available_height = max(1.0, viewport_height - 2.0 * VIEWPORT_MARGIN)
     height_limited_width = max(
         1.0,
-        available_height - INFO_HEIGHT - HEADER_HEIGHT - 2.0 * PANEL_PADDING,
+        available_height
+        - INFO_HEIGHT
+        - BREADCRUMB_HEIGHT
+        - HEADER_HEIGHT
+        - 2.0 * PANEL_PADDING,
     )
     preferred = viewport_width * DEFAULT_WIDTH_RATIO
     preferred = max(MIN_EDITOR_WIDTH, min(MAX_EDITOR_WIDTH, preferred))
@@ -115,7 +123,11 @@ def compute_editor_layout(
     editor_width = _editor_width(viewport_width, viewport_height)
     canvas_size = max(1.0, editor_width - 2.0 * PANEL_PADDING)
     editor_height = (
-        editor_width + INFO_HEIGHT + HEADER_HEIGHT + 2.0 * PANEL_PADDING
+        editor_width
+        + INFO_HEIGHT
+        + BREADCRUMB_HEIGHT
+        + HEADER_HEIGHT
+        + 2.0 * PANEL_PADDING
     )
     editor_x = max(
         VIEWPORT_MARGIN,
@@ -140,9 +152,15 @@ def compute_editor_layout(
         canvas_size,
         canvas_size,
     )
-    header_rect = ScreenRect(
+    breadcrumb_rect = ScreenRect(
         editor_x + PANEL_PADDING,
         canvas_rect.top + PANEL_PADDING,
+        canvas_size,
+        BREADCRUMB_HEIGHT,
+    )
+    header_rect = ScreenRect(
+        editor_x + PANEL_PADDING,
+        breadcrumb_rect.top,
         canvas_size,
         HEADER_HEIGHT,
     )
@@ -152,6 +170,19 @@ def compute_editor_layout(
         header_rect.y + 2.0,
         close_size,
         close_size,
+    )
+    navigation_width = (canvas_size - BUTTON_GAP) * 0.5
+    back_rect = ScreenRect(
+        info_rect.x,
+        info_rect.y,
+        navigation_width,
+        BUTTON_HEIGHT,
+    )
+    enter_rect = ScreenRect(
+        back_rect.right + BUTTON_GAP,
+        info_rect.y,
+        navigation_width,
+        BUTTON_HEIGHT,
     )
 
     cells = []
@@ -172,8 +203,13 @@ def compute_editor_layout(
     return EditorLayout(
         editor_rect=editor_rect,
         header_rect=header_rect,
+        breadcrumb_rect=breadcrumb_rect,
         canvas_rect=canvas_rect,
         info_rect=info_rect,
-        button_rects=(CanvasButtonLayout("CLOSE", close_rect),),
+        button_rects=(
+            CanvasButtonLayout("CLOSE", close_rect),
+            CanvasButtonLayout("BACK", back_rect),
+            CanvasButtonLayout("ENTER", enter_rect),
+        ),
         visible_cell_rects=tuple(cells),
     )

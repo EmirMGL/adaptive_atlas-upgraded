@@ -17,6 +17,7 @@ from ..core.allocator import (
     AtlasNode,
     HierarchicalAtlasAllocator,
 )
+from ..utils.property_sync import set_locked_without_callback
 
 
 class RegionBridgeError(ValueError):
@@ -460,7 +461,7 @@ class BlenderRegionBridge:
                 "Region owner UUID does not resolve to exactly one mesh object.",
             )
         data = owner.adaptive_atlas
-        data.locked = locked
+        set_locked_without_callback(data, locked)
         data.allocation_message = "Locked" if locked else "Packed"
         self._commit_allocator(allocator)
         return outcome
@@ -493,7 +494,7 @@ class BlenderRegionBridge:
             return self._failure(region_id, "Occupied region has no object owner.")
 
         data = owner.adaptive_atlas
-        data.locked = False
+        set_locked_without_callback(data, False)
         data.assigned_x = -1
         data.assigned_y = -1
         data.assigned_width = 0

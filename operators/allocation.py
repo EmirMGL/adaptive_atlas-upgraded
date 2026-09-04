@@ -8,6 +8,13 @@ import bpy
 
 from ..core.allocation_models import AllocationRect, AllocationRequest
 from ..core.allocator import HierarchicalAtlasAllocator, repack_with_locked
+from ..utils.property_sync import set_locked_without_callback
+
+
+def _notify_canvas_data_changed(scene) -> None:
+    from .canvas import notify_canvas_data_changed
+
+    notify_canvas_data_changed(scene)
 
 
 def _participating_mesh_objects(scene) -> list:
@@ -172,7 +179,7 @@ def _selected_mesh_objects(context) -> list:
 
 
 def _clear_assignment(data) -> None:
-    data.locked = False
+    set_locked_without_callback(data, False)
     data.assigned_x = -1
     data.assigned_y = -1
     data.assigned_width = 0
@@ -250,6 +257,114 @@ def _load_project_allocator(project, scene=None):
     if actual != expected:
         return None, "Project settings changed; initialize or pack again"
     return allocator, None
+
+
+def _lock_metadata_error(obj, node) -> str:
+    data = obj.adaptive_atlas
+    if not data.enabled or data.allocation_state != "ALLOCATED":
+        return f"Object '{obj.name}' has no valid allocation"
+    if not data.allocation_id or data.allocation_id != node.allocation_id:
+        return f"Allocation identity mismatch for '{obj.name}'"
+    if data.assigned_region_id != node.region_id:
+        return f"Region identity mismatch for '{obj.name}'"
+    if (
+        data.assigned_x,
+        data.assigned_y,
+        data.assigned_width,
+        data.assigned_height,
+    ) != (node.x, node.y, node.size, node.size):
+        return f"Allocation rectangle mismatch for '{obj.name}'"
+    return ""
+
+
+def set_objects_locked(scene, objects, locked: bool) -> tuple[bool, str]:
+    """Transactionally synchronize hierarchy and object lock metadata."""
+    objects = tuple(objects)
+    if not objects:
+        return False, "Select at least one mesh object"
+
+    if locked:
+        invalid = [
+            obj.name
+            for obj in objects
+            if (
+                obj.type != "MESH"
+                or not obj.adaptive_atlas.enabled
+                or obj.adaptive_atlas.allocation_state != "ALLOCATED"
+                or obj.adaptive_atlas.assigned_width <= 0
+                or obj.adaptive_atlas.assigned_width
+                != obj.adaptive_atlas.assigned_height
+            )
+        ]
+        if invalid:
+            return False, (
+                "Cannot lock objects without valid allocations: "
+                + ", ".join(invalid)
+            )
+
+    project = scene.adaptive_atlas
+    allocator, error = _load_project_allocator(project, scene)
+    if error:
+        return False, error
+    candidate = allocator.clone()
+    changed_objects = []
+    for obj in objects:
+        data = obj.adaptive_atlas
+        if data.allocation_state != "ALLOCATED":
+            if not locked:
+                changed_objects.append(obj)
+            continue
+        node = candidate.find_node(data.allocation_id)
+        if node is None:
+            return False, f"Allocation for '{obj.name}' is missing from region state"
+        metadata_error = _lock_metadata_error(obj, node)
+        if metadata_error:
+            return False, metadata_error
+        result = candidate.set_region_locked(node.region_id, locked)
+        if not result.success:
+            message = (
+                result.failure.message
+                if result.failure is not None
+                else f"Could not change lock state for '{obj.name}'"
+            )
+            return False, message
+        changed_objects.append(obj)
+
+    invariant_errors = candidate.validate_invariants()
+    if invariant_errors:
+        return False, invariant_errors[0]
+
+    project.region_state_json = candidate.to_json()
+    project.region_state_version = 1
+    for obj in changed_objects:
+        data = obj.adaptive_atlas
+        set_locked_without_callback(data, locked)
+        if data.allocation_state == "ALLOCATED":
+            data.allocation_message = "Locked" if locked else "Packed"
+
+    action = "Locked" if locked else "Unlocked"
+    message = f"{action} {len(changed_objects)} allocation(s)"
+    _notify_canvas_data_changed(scene)
+    return True, message
+
+
+def synchronize_lock_property_change(scene, obj, locked: bool) -> None:
+    """Commit a checkbox edit or restore the hierarchy's prior lock value."""
+    success, message = set_objects_locked(scene, (obj,), locked)
+    if success:
+        return
+
+    data = obj.adaptive_atlas
+    authoritative_lock = not locked
+    allocator, _error = _load_project_allocator(scene.adaptive_atlas, scene)
+    if allocator is not None and data.allocation_id:
+        node = allocator.find_node(data.allocation_id)
+        if node is not None:
+            authoritative_lock = bool(node.locked)
+    set_locked_without_callback(data, authoritative_lock)
+    data.allocation_message = message
+    scene.adaptive_atlas.last_pack_message = message
+    _notify_canvas_data_changed(scene)
 
 
 def assign_object_to_region(scene, obj, target_region_id: str):
@@ -337,65 +452,9 @@ class ADAPTIVEATLAS_OT_lock_selected(bpy.types.Operator):
 
     def execute(self, context):
         selected = _selected_mesh_objects(context)
-        if not selected:
-            self.report({"ERROR"}, "Select at least one mesh object")
-            return {"CANCELLED"}
-
-        invalid = [
-            obj.name
-            for obj in selected
-            if (
-                not obj.adaptive_atlas.enabled
-                or obj.adaptive_atlas.allocation_state != "ALLOCATED"
-                or obj.adaptive_atlas.assigned_width <= 0
-                or obj.adaptive_atlas.assigned_width
-                != obj.adaptive_atlas.assigned_height
-            )
-        ]
-        if invalid:
-            self.report(
-                {"ERROR"},
-                "Cannot lock objects without valid allocations: "
-                + ", ".join(invalid),
-            )
-            return {"CANCELLED"}
-
-        project = context.scene.adaptive_atlas
-        allocator, error = _load_project_allocator(project, context.scene)
-        if error:
-            self.report({"ERROR"}, error)
-            return {"CANCELLED"}
-        candidate = allocator.clone()
-        for obj in selected:
-            node = candidate.find_node(obj.adaptive_atlas.allocation_id)
-            if node is None:
-                self.report(
-                    {"ERROR"},
-                    f"Allocation for '{obj.name}' is missing from region state",
-                )
-                return {"CANCELLED"}
-            if (
-                obj.adaptive_atlas.assigned_region_id
-                and obj.adaptive_atlas.assigned_region_id != node.region_id
-            ):
-                self.report(
-                    {"ERROR"},
-                    f"Region identity mismatch for '{obj.name}'",
-                )
-                return {"CANCELLED"}
-            node.locked = True
-        invariant_errors = candidate.validate_invariants()
-        if invariant_errors:
-            self.report({"ERROR"}, invariant_errors[0])
-            return {"CANCELLED"}
-
-        for obj in selected:
-            obj.adaptive_atlas.locked = True
-            obj.adaptive_atlas.allocation_message = "Locked"
-        project.region_state_json = candidate.to_json()
-        project.region_state_version = 1
-        self.report({"INFO"}, f"Locked {len(selected)} allocation(s)")
-        return {"FINISHED"}
+        success, message = set_objects_locked(context.scene, selected, True)
+        self.report({"INFO"} if success else {"ERROR"}, message)
+        return {"FINISHED"} if success else {"CANCELLED"}
 
 
 class ADAPTIVEATLAS_OT_unlock_selected(bpy.types.Operator):
@@ -406,41 +465,9 @@ class ADAPTIVEATLAS_OT_unlock_selected(bpy.types.Operator):
 
     def execute(self, context):
         selected = _selected_mesh_objects(context)
-        if not selected:
-            self.report({"ERROR"}, "Select at least one mesh object")
-            return {"CANCELLED"}
-
-        project = context.scene.adaptive_atlas
-        allocator, error = _load_project_allocator(project, context.scene)
-        if error:
-            self.report({"ERROR"}, error)
-            return {"CANCELLED"}
-        candidate = allocator.clone()
-        for obj in selected:
-            data = obj.adaptive_atlas
-            if data.allocation_state != "ALLOCATED":
-                continue
-            node = candidate.find_node(data.allocation_id)
-            if node is None:
-                self.report(
-                    {"ERROR"},
-                    f"Allocation for '{obj.name}' is missing from region state",
-                )
-                return {"CANCELLED"}
-            node.locked = False
-        invariant_errors = candidate.validate_invariants()
-        if invariant_errors:
-            self.report({"ERROR"}, invariant_errors[0])
-            return {"CANCELLED"}
-
-        for obj in selected:
-            obj.adaptive_atlas.locked = False
-            if obj.adaptive_atlas.allocation_state == "ALLOCATED":
-                obj.adaptive_atlas.allocation_message = "Packed"
-        project.region_state_json = candidate.to_json()
-        project.region_state_version = 1
-        self.report({"INFO"}, f"Unlocked {len(selected)} allocation(s)")
-        return {"FINISHED"}
+        success, message = set_objects_locked(context.scene, selected, False)
+        self.report({"INFO"} if success else {"ERROR"}, message)
+        return {"FINISHED"} if success else {"CANCELLED"}
 
 
 class ADAPTIVEATLAS_OT_free_selected(bpy.types.Operator):
