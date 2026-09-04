@@ -1,11 +1,33 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.3 adds an ordinary-widget hierarchy inspector over the
-stable 0.2.2 Blender region bridge.
+atlases. Version 0.2.4 adds the first compact graphical Atlas canvas over the
+stable 0.2.3 region inspector and 0.2.2 Blender region bridge.
 
-No visual atlas editor, UV processing, material processing, image creation,
-baking, atlas material, or optimized mesh output is included in this release.
+No graphical hierarchy navigation or allocation actions, UV processing,
+material processing, image creation, baking, atlas material, or optimized mesh
+output is included in this release.
+
+## 0.2.4 selection-only Atlas canvas
+
+- **Open Atlas Editor** creates a compact overlay near the bottom-right of the
+  exact 3D View where it was invoked, with a visible Close control and square
+  atlas canvas.
+- One canonical layout record drives editor, header, canvas, information,
+  button, visible-cell drawing, and hit-testing geometry.
+- Atlas pixel coordinates remain bottom-left authoritative and map directly to
+  region-relative `POST_PIXEL` coordinates.
+- Single-clicking a free, occupied, or split cell changes transient region
+  selection and the compact information display only.
+- The 0.2.4 canvas always opens on the atlas overview; it does not inherit the
+  ordinary inspector's drill-down state before graphical navigation exists.
+- Pointer input inside the overlay is contained; input outside passes through
+  so normal viewport interaction remains available.
+- The overlay closes safely instead of moving if its owning Window, 3D View,
+  WINDOW region, or Scene context becomes invalid.
+- `scripts/blender_acceptance_0_2_4.py` verifies layout, hit-testing, Blender
+  RNA operator registration, saved allocation visibility/consistency, schema,
+  hierarchy invariants, and non-mutation before the short manual checklist.
 
 ## 0.2.3 region inspector
 
@@ -121,7 +143,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.3.zip`.
+4. Select `adaptive_atlas-0.2.4.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
@@ -148,9 +170,8 @@ coordinates are not stored or calculated.
 10. Disable and re-enable the extension twice and confirm no registration errors
     appear in Blender's system console.
 
-Manual split/merge/assignment UI is intentionally absent. Those operations are
-covered at the pure-core and Blender-bridge levels until the visual editor is
-implemented.
+The ordinary-widget inspector retains its accepted split/merge/lock/free
+controls. The graphical canvas intentionally performs selection only in 0.2.4.
 
 ## Automated tests
 
@@ -173,7 +194,11 @@ rules, and lock validity.
 - `properties.py`: persistent scene, hierarchy, and object RNA data.
 - `operators/__init__.py`: validated project-setting operators and registration.
 - `operators/allocation.py`: Blender-to-core transactional bridge.
+- `operators/canvas.py`: owning-context modal lifecycle, drawing, selection,
+  Close handling, and viewport pass-through.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
+- `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
+- `editor/canvas.py`: pure selection-only canvas controller.
 - `core/allocation_models.py`: request/result, structural state, and propagated
   status contracts.
 - `core/allocator.py`: stable region quadtree, split/merge/reserve/move,
@@ -183,8 +208,9 @@ rules, and lock validity.
 
 ## Intentional limitations
 
-- There is no graphical Atlas Editor, cell drawing, selection, drill-down,
-  breadcrumbs, or double-click interaction.
+- The graphical Atlas Editor is selection-only: no canvas drill-down, Back,
+  breadcrumbs, split/merge, object synchronization, assignment, double-click
+  actions, dragging, resizing, or keyboard shortcuts are implemented yet.
 - Manual region operations currently have core APIs and a non-visual Blender
   assignment bridge, but no end-user split/merge/assignment controls.
 - Auto resolution sizing is stored but not calculated; unlocked Auto requests

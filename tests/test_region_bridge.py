@@ -270,6 +270,7 @@ class BlenderRegionBridgeTests(unittest.TestCase):
         state = EditorState(
             view_region_id="region:r.0",
             selected_region_id="region:r.0.1",
+            canvas_selected_region_id="region:r.0",
             hovered_region_id="region:r.0.2",
             status_message="Ready",
         )
@@ -281,6 +282,7 @@ class BlenderRegionBridgeTests(unittest.TestCase):
             for name in (
                 "view_region_id",
                 "selected_region_id",
+                "canvas_selected_region_id",
                 "hovered_region_id",
                 "status_message",
             )

@@ -13,6 +13,7 @@ from ..core.allocator import HierarchicalAtlasAllocator
 from ..editor import reset_editor_state
 from ..utils.validation import validate_project_settings
 from .allocation import ALLOCATION_OPERATOR_CLASSES
+from .canvas import CANVAS_OPERATOR_CLASSES, shutdown_all_canvases
 from .inspector import INSPECTOR_OPERATOR_CLASSES
 
 
@@ -174,6 +175,7 @@ _CLASSES = (
     ADAPTIVEATLAS_OT_initialize,
     *ALLOCATION_OPERATOR_CLASSES,
     *INSPECTOR_OPERATOR_CLASSES,
+    *CANVAS_OPERATOR_CLASSES,
 )
 
 
@@ -183,5 +185,6 @@ def register() -> None:
 
 
 def unregister() -> None:
+    shutdown_all_canvases()
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)

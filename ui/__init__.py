@@ -17,6 +17,7 @@ from ..editor import (
     clear_editor_states,
     get_editor_state,
 )
+from ..operators.canvas import canvas_is_open
 
 
 def _draw_setting_operator(layout, *, label: str, setting: str, value: int) -> None:
@@ -296,6 +297,16 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             ADAPTIVEATLAS_OT_IDNAME,
             text="Initialize Atlas",
             icon="CHECKMARK",
+        )
+
+        layout.separator()
+        canvas_row = layout.row()
+        canvas_row.enabled = bool(project.region_state_json)
+        canvas_row.operator(
+            "adaptive_atlas.open_canvas",
+            text="Open Atlas Editor",
+            icon="VIEW3D",
+            depress=canvas_is_open(context.window, context.area),
         )
 
         layout.separator()

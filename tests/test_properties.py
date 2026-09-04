@@ -123,6 +123,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.properties",
             "adaptive_atlas.operators.allocation",
             "adaptive_atlas.operators.inspector",
+            "adaptive_atlas.operators.canvas",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -137,6 +138,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.properties",
             "adaptive_atlas.operators.allocation",
             "adaptive_atlas.operators.inspector",
+            "adaptive_atlas.operators.canvas",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -163,6 +165,8 @@ class PropertyModelTests(unittest.TestCase):
                 "ADAPTIVEATLAS_OT_inspector_select_region",
                 "ADAPTIVEATLAS_OT_inspector_navigate",
                 "ADAPTIVEATLAS_OT_inspector_region_action",
+                "ADAPTIVEATLAS_OT_canvas_modal",
+                "ADAPTIVEATLAS_OT_open_canvas",
             ):
                 self.assertIn(operator_name, registered_names)
             self.assertTrue(hasattr(_Scene, "adaptive_atlas"))

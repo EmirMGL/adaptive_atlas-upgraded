@@ -1,0 +1,508 @@
+"""Blender runtime for the compact, selection-only Atlas canvas."""
+
+from __future__ import annotations
+
+import bpy
+
+from ..core.allocation_models import NodeState, RegionStatus
+from ..editor import (
+    AtlasCanvasController,
+    BlenderRegionBridge,
+    RegionBridgeError,
+    ScreenRect,
+    get_editor_state,
+)
+
+
+_ACTIVE_CANVASES = {}
+
+_POINTER_EVENTS = {
+    "LEFTMOUSE",
+    "MIDDLEMOUSE",
+    "RIGHTMOUSE",
+    "BUTTON4MOUSE",
+    "BUTTON5MOUSE",
+    "MOUSEMOVE",
+    "INBETWEEN_MOUSEMOVE",
+    "WHEELUPMOUSE",
+    "WHEELDOWNMOUSE",
+    "WHEELINMOUSE",
+    "WHEELOUTMOUSE",
+    "TRACKPADPAN",
+    "TRACKPADZOOM",
+    "MOUSEROTATE",
+}
+
+
+def _pointer(value) -> int:
+    try:
+        return int(value.as_pointer())
+    except (AttributeError, ReferenceError, TypeError):
+        return 0
+
+
+def _canvas_key(window, area, region) -> tuple[int, int, int]:
+    return (_pointer(window), _pointer(area), _pointer(region))
+
+
+def _find_window_region(area):
+    if area is None or getattr(area, "type", None) != "VIEW_3D":
+        return None
+    return next(
+        (region for region in area.regions if region.type == "WINDOW"),
+        None,
+    )
+
+
+def canvas_is_open(window, area) -> bool:
+    """Return whether the exact 3D View already owns a running canvas."""
+    region = _find_window_region(area)
+    if region is None:
+        return False
+    operator = _ACTIVE_CANVASES.get(_canvas_key(window, area, region))
+    return bool(operator is not None and getattr(operator, "_running", False))
+
+
+def shutdown_all_canvases() -> None:
+    """Remove every draw handler during extension unregistration."""
+    for operator in tuple(_ACTIVE_CANVASES.values()):
+        try:
+            operator._finish()
+        except (AttributeError, ReferenceError, RuntimeError, ValueError):
+            pass
+    _ACTIVE_CANVASES.clear()
+
+
+def _draw_rect(shader, batch_for_shader, rect, color) -> None:
+    vertices = (
+        (rect.x, rect.y),
+        (rect.right, rect.y),
+        (rect.right, rect.top),
+        (rect.x, rect.top),
+    )
+    batch = batch_for_shader(
+        shader,
+        "TRIS",
+        {"pos": vertices},
+        indices=((0, 1, 2), (0, 2, 3)),
+    )
+    shader.bind()
+    shader.uniform_float("color", color)
+    batch.draw(shader)
+
+
+def _draw_outline(shader, batch_for_shader, rect, color, width=1.0) -> None:
+    import gpu
+
+    vertices = (
+        (rect.x, rect.y),
+        (rect.right, rect.y),
+        (rect.right, rect.top),
+        (rect.x, rect.top),
+        (rect.x, rect.y),
+    )
+    batch = batch_for_shader(shader, "LINE_STRIP", {"pos": vertices})
+    gpu.state.line_width_set(width)
+    shader.bind()
+    shader.uniform_float("color", color)
+    batch.draw(shader)
+
+
+def _draw_inner_border(
+    shader,
+    batch_for_shader,
+    rect,
+    color,
+    width=1.0,
+) -> None:
+    """Draw a uniform border entirely inside a rectangle's bounds."""
+    thickness = min(float(width), rect.width * 0.5, rect.height * 0.5)
+    if thickness <= 0.0:
+        return
+    inner_height = max(0.0, rect.height - 2.0 * thickness)
+    edges = (
+        ScreenRect(rect.x, rect.y, rect.width, thickness),
+        ScreenRect(rect.x, rect.top - thickness, rect.width, thickness),
+        ScreenRect(rect.x, rect.y + thickness, thickness, inner_height),
+        ScreenRect(
+            rect.right - thickness,
+            rect.y + thickness,
+            thickness,
+            inner_height,
+        ),
+    )
+    for edge in edges:
+        _draw_rect(shader, batch_for_shader, edge, color)
+
+
+def _draw_text(blf, text, x, y, size=11, color=(0.9, 0.9, 0.9, 1.0)) -> None:
+    font_id = 0
+    blf.size(font_id, size)
+    blf.color(font_id, *color)
+    blf.position(font_id, x, y, 0)
+    blf.draw(font_id, text)
+
+
+def _region_style(region):
+    if (
+        region.error_message
+        or region.propagated_status is RegionStatus.ERROR_DESCENDANT
+    ):
+        return (0.55, 0.20, 0.08, 0.92), "!"
+    if region.locked or region.propagated_status is RegionStatus.LOCKED_DESCENDANT:
+        return (0.48, 0.10, 0.12, 0.92), "L"
+    if region.structural_state is NodeState.SPLIT:
+        return (0.12, 0.28, 0.48, 0.92), "S"
+    if region.structural_state is NodeState.OCCUPIED:
+        return (0.12, 0.40, 0.25, 0.92), "O"
+    return (0.16, 0.18, 0.21, 0.90), "F"
+
+
+def _owner_name(region, scene) -> str:
+    if not region or not region.owner_uuid:
+        return ""
+    try:
+        owner = BlenderRegionBridge(scene).resolve_uuid_to_object(region.owner_uuid)
+    except RegionBridgeError:
+        owner = None
+    return owner.name if owner is not None else region.owner_label or "Unresolved"
+
+
+def _draw_canvas_snapshot(snapshot, scene) -> None:
+    import blf
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    previous_blend = gpu.state.blend_get()
+    previous_line_width = gpu.state.line_width_get()
+    try:
+        gpu.state.blend_set("ALPHA")
+        layout = snapshot.layout
+        _draw_rect(shader, batch_for_shader, layout.editor_rect, (0.035, 0.04, 0.05, 0.94))
+        _draw_outline(shader, batch_for_shader, layout.editor_rect, (0.35, 0.38, 0.43, 1.0))
+        _draw_text(
+            blf,
+            "Adaptive Atlas",
+            layout.header_rect.x + 2.0,
+            layout.header_rect.y + 7.0,
+            12,
+        )
+
+        close_rect = layout.button_rects[0].screen_rect
+        _draw_rect(shader, batch_for_shader, close_rect, (0.24, 0.08, 0.09, 0.95))
+        _draw_outline(shader, batch_for_shader, close_rect, (0.7, 0.25, 0.27, 1.0))
+        _draw_text(blf, "X", close_rect.x + 7.0, close_rect.y + 5.0, 11)
+
+        by_id = {region.region_id: region for region in snapshot.visible_regions}
+        selected_id = (
+            snapshot.selected_region.region_id
+            if snapshot.selected_region is not None
+            else ""
+        )
+        selected_rect = None
+        for cell in layout.visible_cell_rects:
+            region = by_id[cell.region_id]
+            fill, marker = _region_style(region)
+            _draw_rect(shader, batch_for_shader, cell.screen_rect, fill)
+            _draw_outline(
+                shader,
+                batch_for_shader,
+                cell.screen_rect,
+                (0.48, 0.51, 0.56, 1.0),
+            )
+            if cell.region_id == selected_id:
+                selected_rect = cell.screen_rect
+            if cell.screen_rect.width >= 18.0 and cell.screen_rect.height >= 18.0:
+                _draw_text(
+                    blf,
+                    marker,
+                    cell.screen_rect.x + 4.0,
+                    cell.screen_rect.y + 4.0,
+                    10,
+                )
+
+        if selected_rect is not None:
+            _draw_inner_border(
+                shader,
+                batch_for_shader,
+                selected_rect,
+                (1.0, 0.72, 0.16, 1.0),
+                3.0,
+            )
+
+        info = layout.info_rect
+        selected = snapshot.selected_region
+        if selected is None:
+            _draw_text(blf, "No region selected", info.x + 2.0, info.top - 14.0)
+            _draw_text(blf, "Click a cell to select", info.x + 2.0, info.y + 5.0, 10)
+        else:
+            _draw_text(
+                blf,
+                (
+                    f"Selected: {selected.structural_state.value} "
+                    f"{selected.size}\N{SUPERSCRIPT TWO}"
+                ),
+                info.x + 2.0,
+                info.top - 14.0,
+                11,
+            )
+            _draw_text(
+                blf,
+                f"Position: {selected.x}, {selected.y}",
+                info.x + 2.0,
+                info.top - 29.0,
+                10,
+            )
+            owner_name = _owner_name(selected, scene)
+            detail = (
+                f"Owner: {owner_name[:24]}"
+                if owner_name
+                else snapshot.status_message
+            )
+            if detail and not detail.startswith("Selected:"):
+                _draw_text(
+                    blf,
+                    detail[:34],
+                    info.x + 2.0,
+                    info.top - 42.0,
+                    9,
+                )
+            _draw_text(
+                blf,
+                "Click: Select region",
+                info.x + 2.0,
+                info.y + 2.0,
+                9,
+                (0.68, 0.70, 0.74, 1.0),
+            )
+    finally:
+        gpu.state.line_width_set(previous_line_width)
+        gpu.state.blend_set(previous_blend)
+
+
+class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
+    """Own one selection-only canvas in the exact invoking 3D View region."""
+
+    bl_idname = "adaptive_atlas.canvas_modal"
+    bl_label = "Adaptive Atlas Canvas"
+    bl_options = {"INTERNAL"}
+
+    _running = False
+    _draw_handle = None
+    _key = None
+    _window = None
+    _area = None
+    _region = None
+    _scene_pointer = 0
+    _snapshot = None
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            context.window is not None
+            and context.area is not None
+            and context.area.type == "VIEW_3D"
+            and context.region is not None
+            and context.region.type == "WINDOW"
+        )
+
+    def _matches_owner(self, context) -> bool:
+        if not self._running:
+            return False
+        if (
+            _pointer(context.window) != self._key[0]
+            or _pointer(context.area) != self._key[1]
+            or _pointer(context.region) != self._key[2]
+            or _pointer(context.scene) != self._scene_pointer
+        ):
+            return False
+        return (
+            getattr(context.area, "type", None) == "VIEW_3D"
+            and getattr(context.region, "type", None) == "WINDOW"
+        )
+
+    def _owner_still_exists(self) -> bool:
+        try:
+            if self._window.screen is None:
+                return False
+            exact_area = next(
+                (
+                    area
+                    for area in self._window.screen.areas
+                    if _pointer(area) == self._key[1]
+                ),
+                None,
+            )
+            if exact_area is None or exact_area.type != "VIEW_3D":
+                return False
+            return any(
+                _pointer(region) == self._key[2] and region.type == "WINDOW"
+                for region in exact_area.regions
+            )
+        except (AttributeError, ReferenceError):
+            return False
+
+    def _refresh_snapshot(self, context):
+        controller = AtlasCanvasController(
+            context.scene,
+            get_editor_state(context.scene),
+        )
+        self._snapshot = controller.snapshot(
+            context.region.width,
+            context.region.height,
+        )
+        return controller, self._snapshot
+
+    def _draw(self) -> None:
+        context = bpy.context
+        if not self._matches_owner(context):
+            return
+        try:
+            _controller, snapshot = self._refresh_snapshot(context)
+            _draw_canvas_snapshot(snapshot, context.scene)
+        except (RegionBridgeError, ValueError, ReferenceError):
+            return
+
+    def _finish(self) -> None:
+        if self._draw_handle is not None:
+            try:
+                bpy.types.SpaceView3D.draw_handler_remove(
+                    self._draw_handle,
+                    "WINDOW",
+                )
+            except (ReferenceError, RuntimeError, ValueError):
+                pass
+            self._draw_handle = None
+        if self._key is not None and _ACTIVE_CANVASES.get(self._key) is self:
+            _ACTIVE_CANVASES.pop(self._key, None)
+        self._running = False
+        try:
+            self._area.tag_redraw()
+        except (AttributeError, ReferenceError):
+            pass
+
+    def invoke(self, context, _event):
+        if not self.poll(context):
+            self.report({"ERROR"}, "Open Atlas Editor from a 3D View.")
+            return {"CANCELLED"}
+        if not context.scene.adaptive_atlas.region_state_json:
+            self.report({"ERROR"}, "Initialize the atlas before opening the editor.")
+            return {"CANCELLED"}
+
+        key = _canvas_key(context.window, context.area, context.region)
+        existing = _ACTIVE_CANVASES.get(key)
+        if existing is not None and getattr(existing, "_running", False):
+            self.report({"INFO"}, "Atlas Editor is already open in this 3D View.")
+            return {"CANCELLED"}
+
+        self._key = key
+        self._window = context.window
+        self._area = context.area
+        self._region = context.region
+        self._scene_pointer = _pointer(context.scene)
+        self._running = True
+        try:
+            self._draw_handle = bpy.types.SpaceView3D.draw_handler_add(
+                self._draw,
+                (),
+                "WINDOW",
+                "POST_PIXEL",
+            )
+        except (ReferenceError, RuntimeError, ValueError) as error:
+            self._running = False
+            self.report({"ERROR"}, f"Could not draw Atlas Editor: {error}")
+            return {"CANCELLED"}
+        _ACTIVE_CANVASES[key] = self
+        if not context.window_manager.modal_handler_add(self):
+            self._finish()
+            self.report({"ERROR"}, "Could not start Atlas Editor input handling.")
+            return {"CANCELLED"}
+        context.area.tag_redraw()
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if not self._matches_owner(context) or not self._owner_still_exists():
+            self._finish()
+            return {"CANCELLED"}
+
+        try:
+            controller, snapshot = self._refresh_snapshot(context)
+        except (RegionBridgeError, ValueError, ReferenceError):
+            self._finish()
+            return {"CANCELLED"}
+
+        # The operator is invoked with this exact WINDOW region overridden, so
+        # these coordinates share the POST_PIXEL origin used by the layout.
+        mouse_x = event.mouse_region_x
+        mouse_y = event.mouse_region_y
+        inside = snapshot.layout.editor_rect.contains(mouse_x, mouse_y)
+
+        if event.type == "LEFTMOUSE" and event.value == "PRESS" and inside:
+            if snapshot.layout.button_at(mouse_x, mouse_y) == "CLOSE":
+                self._finish()
+                return {"FINISHED"}
+            result = controller.select_from_layout(
+                snapshot.layout,
+                mouse_x,
+                mouse_y,
+            )
+            if result.success:
+                context.area.tag_redraw()
+            return {"RUNNING_MODAL"}
+
+        if event.type in _POINTER_EVENTS and inside:
+            return {"RUNNING_MODAL"}
+        return {"PASS_THROUGH"}
+
+    def cancel(self, _context):
+        self._finish()
+
+    def __del__(self):
+        self._finish()
+
+
+class ADAPTIVEATLAS_OT_open_canvas(bpy.types.Operator):
+    """Start the canvas in this area's exact WINDOW region."""
+
+    bl_idname = "adaptive_atlas.open_canvas"
+    bl_label = "Open Atlas Editor"
+    bl_description = "Open the selection-only Atlas canvas in this 3D View"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            context.window is not None
+            and context.area is not None
+            and context.area.type == "VIEW_3D"
+            and hasattr(context.scene, "adaptive_atlas")
+            and bool(context.scene.adaptive_atlas.region_state_json)
+        )
+
+    def execute(self, context):
+        target_region = _find_window_region(context.area)
+        if target_region is None:
+            self.report({"ERROR"}, "This 3D View has no drawable WINDOW region.")
+            return {"CANCELLED"}
+        if canvas_is_open(context.window, context.area):
+            self.report({"INFO"}, "Atlas Editor is already open in this 3D View.")
+            context.area.tag_redraw()
+            return {"FINISHED"}
+
+        with context.temp_override(
+            window=context.window,
+            area=context.area,
+            region=target_region,
+        ):
+            result = bpy.ops.adaptive_atlas.canvas_modal("INVOKE_DEFAULT")
+        if "RUNNING_MODAL" not in result:
+            self.report({"ERROR"}, "Could not open the Atlas Editor.")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+CANVAS_OPERATOR_CLASSES = (
+    ADAPTIVEATLAS_OT_canvas_modal,
+    ADAPTIVEATLAS_OT_open_canvas,
+)

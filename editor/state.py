@@ -14,6 +14,7 @@ class EditorState:
 
     view_region_id: str = ""
     selected_region_id: str = ""
+    canvas_selected_region_id: str = ""
     hovered_region_id: str = ""
     status_message: str = ""
     refresh_revision: int = 0
