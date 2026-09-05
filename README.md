@@ -1,13 +1,41 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.7 adds bidirectional Blender object/atlas-region
-selection and derived artist-facing hierarchy addressing to the compact
-graphical Atlas canvas.
+atlases. Version 0.2.8 adds exact manual assignment/move, allocation controls,
+Pack/Repack integration, and workspace-tab continuity to the compact graphical
+Atlas canvas.
 
-No graphical manual assignment, UV processing,
+No UV processing,
 material processing, image creation, baking, atlas material, or optimized mesh
 output is included in this release.
+
+## 0.2.8 manual assignment and editor actions
+
+- A visible **Assign** button and FREE-cell double-click both place the active
+  atlas-enabled mesh at the selected location. Native Blender double-click is
+  supported with a guarded same-cell fallback; single-click remains
+  selection-only and Shift-click remains multiselection.
+- Assigning an already allocated object performs the existing transactional
+  MOVE operation. Manual requested resolution remains authoritative while the
+  selected location is canonically collapsed or subdivided to that size. AUTO
+  may adopt the clicked FREE leaf as its effective size while remaining AUTO.
+- Locked objects and occupied targets reject without changing hierarchy or
+  object metadata; occupied double-click never steals an allocation.
+- Visible **Lock**, **Unlock**, and **Free** buttons act on the selected occupied
+  leaf through the existing bridge/backend rules. Locked allocations must be
+  unlocked before they can move or be freed.
+- Visible **Pack** and **Repack** controls invoke the established deterministic,
+  lock-preserving transactional pack backend and refresh the editor
+  immediately.
+- Switching to another Blender workspace detaches the owning editor's draw and
+  modal resources while retaining its runtime session. Returning to its
+  original Window/3D View/WINDOW region creates one fresh draw/modal pair and
+  restores view, selection, object synchronization, and valid FREE-cell
+  multiselection without duplicate handlers.
+- Persistent project schema remains version 1; all new editor continuity and
+  status data is transient runtime state.
+- `scripts/blender_acceptance_0_2_8.py` verifies the non-UI Blender/runtime
+  contract before printing the separate short manual UI checklist.
 
 ## 0.2.7 object/region selection and editor readability
 
@@ -216,8 +244,9 @@ V1 ownership remains one object to one square leaf. Objects now persist
 `assigned_region_id` alongside the canonical `assigned_x`, `assigned_y`,
 `assigned_width`, and `assigned_height` pixel rectangle. The non-visual
 `assign_object_to_region` bridge reserves or moves an object transactionally.
-A locked allocation cannot move. A successful manual assignment synchronizes
-the object's requested resolution to the target leaf size.
+A locked allocation cannot move. Manual placement preserves an explicit
+requested resolution and canonically adapts hierarchy at the selected location;
+AUTO placement preserves AUTO mode while recording the clicked effective size.
 
 ## Coordinate convention
 
@@ -231,7 +260,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.7.zip`.
+4. Select `adaptive_atlas-0.2.8.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
@@ -259,8 +288,9 @@ coordinates are not stored or calculated.
     appear in Blender's system console.
 
 The ordinary-widget inspector retains its accepted split/merge/lock/free
-controls. The graphical canvas now synchronizes object and region selection;
-manual object assignment remains deferred to 0.2.8.
+controls. The graphical canvas now adds manual assignment and all 0.2.8
+allocation actions while preserving the accepted object/region selection
+behavior.
 The existing object **Locked** checkbox and **Lock Selected** / **Unlock
 Selected** operators share the same transactional hierarchy update, and an
 open canvas redraws immediately after those authoritative lock changes.
@@ -286,13 +316,14 @@ rules, and lock validity.
 - `properties.py`: persistent scene, hierarchy, and object RNA data.
 - `operators/__init__.py`: validated project-setting operators and registration.
 - `operators/allocation.py`: Blender-to-core transactional bridge.
-- `operators/canvas.py`: owning-context modal lifecycle, drawing, bidirectional
-  object/region selection, hierarchy navigation, Split/Merge dispatch, Close
-  handling, and viewport pass-through.
+- `operators/canvas.py`: owning-context modal lifecycle and workspace
+  detach/reattach, drawing, bidirectional selection, resolution-aware assignment,
+  allocation/project actions, hierarchy navigation, Close handling, and
+  viewport pass-through.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
 - `editor/canvas.py`: pure selection synchronization, derived hierarchy labels,
-  hierarchy navigation, and bridge-backed Split/Merge controller.
+  hierarchy navigation, and bridge-backed region action controller.
 - `core/allocation_models.py`: request/result, structural state, and propagated
   status contracts.
 - `core/allocator.py`: stable region quadtree, split/merge/reserve/move,
@@ -303,11 +334,9 @@ rules, and lock validity.
 ## Intentional limitations
 
 - The graphical Atlas Editor supports bidirectional object/region selection,
-  explicit Enter/Back hierarchy navigation, and Split/Merge. Manual assignment,
-  double-click assignment, dragging, resizing, and keyboard shortcuts are not
-  implemented yet.
-- Manual assignment currently has a non-visual Blender bridge but no canvas
-  control; it remains deferred to its later Roadmap milestone.
+  exact manual assignment/move, allocation controls, Pack/Repack, explicit
+  Enter/Back hierarchy navigation, and Split/Merge. Dragging, resizing,
+  Compact/Expanded persistence, and keyboard shortcuts remain deferred.
 - Auto resolution sizing is stored but not calculated; unlocked Auto requests
   report a clear packing error.
 - V1 ownership is one object to one square leaf. Rectangular, disconnected,

@@ -245,7 +245,7 @@ class PropertyModelTests(unittest.TestCase):
 
         self.assertEqual(4, len(colors))
 
-    def test_canvas_split_and_merge_buttons_dispatch_and_redraw(self):
+    def test_canvas_editor_action_buttons_dispatch_and_redraw(self):
         self.extension.register()
         scene = _Scene()
         scene.objects = []
@@ -273,7 +273,13 @@ class PropertyModelTests(unittest.TestCase):
             enter_selected=lambda: calls.append("ENTER"),
             split_selected=lambda: calls.append("SPLIT"),
             merge_selected_or_current=lambda: calls.append("MERGE"),
-            select_from_layout=lambda *_args: calls.append("SELECT"),
+            perform_selected_allocation_action=(
+                lambda action, active_object=None: calls.append(action)
+            ),
+            activate_from_layout=(
+                lambda *_args, **_kwargs: calls.append("ACTIVATE")
+            ),
+            select_from_layout=lambda *_args, **_kwargs: calls.append("SELECT"),
         )
 
         class RedrawArea:
@@ -285,19 +291,40 @@ class PropertyModelTests(unittest.TestCase):
 
         area = RedrawArea()
         view_layer = SimpleNamespace(objects=SimpleNamespace(active=None))
-        window = SimpleNamespace(scene=scene, view_layer=view_layer)
+        screen = SimpleNamespace()
+        window = SimpleNamespace(
+            scene=scene,
+            view_layer=view_layer,
+            screen=screen,
+        )
         context = SimpleNamespace(area=area, window=window)
         modal = canvas_module.ADAPTIVEATLAS_OT_canvas_modal()
         modal._running = True
         modal._key = (0, 0, 0)
         modal._window = window
+        modal._screen_pointer = 0
+        modal._scene = scene
+        modal._view_layer = view_layer
         modal._scene_pointer = 0
+        modal._suspended = False
         modal._last_selection_signature = (0, ())
         modal._matches_owner = lambda _context: True
         modal._owner_still_exists = lambda: True
         modal._refresh_snapshot = lambda _context: (controller, snapshot)
+        modal._run_project_action = lambda _controller, action: calls.append(action)
 
-        for action in ("SPLIT", "MERGE"):
+        for action in (
+            "BACK",
+            "ENTER",
+            "SPLIT",
+            "MERGE",
+            "ASSIGN",
+            "LOCK",
+            "UNLOCK",
+            "FREE",
+            "PACK",
+            "REPACK",
+        ):
             mouse_x, mouse_y = buttons[action].center
             result = modal.modal(
                 context,
@@ -310,8 +337,88 @@ class PropertyModelTests(unittest.TestCase):
             )
             self.assertEqual({"RUNNING_MODAL"}, result)
 
-        self.assertEqual(["SPLIT", "MERGE"], calls)
-        self.assertEqual(2, area.redraws)
+        self.assertEqual(
+            [
+                "BACK",
+                "ENTER",
+                "SPLIT",
+                "MERGE",
+                "ASSIGN",
+                "LOCK",
+                "UNLOCK",
+                "FREE",
+                "PACK",
+                "REPACK",
+            ],
+            calls,
+        )
+        self.assertEqual(10, area.redraws)
+
+        cell_center = snapshot.layout.visible_cell_rects[0].screen_rect.center
+        first_press = modal.modal(
+            context,
+            SimpleNamespace(
+                type="LEFTMOUSE",
+                value="PRESS",
+                mouse_region_x=cell_center[0],
+                mouse_region_y=cell_center[1],
+                shift=False,
+            ),
+        )
+        second_press = modal.modal(
+            context,
+            SimpleNamespace(
+                type="LEFTMOUSE",
+                value="PRESS",
+                mouse_region_x=cell_center[0],
+                mouse_region_y=cell_center[1],
+                shift=False,
+            ),
+        )
+        self.assertEqual({"RUNNING_MODAL"}, first_press)
+        self.assertEqual({"RUNNING_MODAL"}, second_press)
+        self.assertEqual(["SELECT", "ACTIVATE"], calls[-2:])
+
+        action_count = calls.count("ACTIVATE")
+        modal.modal(
+            context,
+            SimpleNamespace(
+                type="LEFTMOUSE",
+                value="DOUBLE_CLICK",
+                mouse_region_x=cell_center[0],
+                mouse_region_y=cell_center[1],
+            ),
+        )
+        self.assertEqual(action_count, calls.count("ACTIVATE"))
+
+        modal._last_double_action_time = 0.0
+        double_click = modal.modal(
+            context,
+            SimpleNamespace(
+                type="LEFTMOUSE",
+                value="DOUBLE_CLICK",
+                mouse_region_x=cell_center[0],
+                mouse_region_y=cell_center[1],
+            ),
+        )
+        self.assertEqual({"RUNNING_MODAL"}, double_click)
+        self.assertEqual("ACTIVATE", calls[-1])
+        self.assertEqual(14, area.redraws)
+
+        modal._last_left_press_time = 0.0
+        modal._last_left_press_region_id = ""
+        for _index in range(2):
+            modal.modal(
+                context,
+                SimpleNamespace(
+                    type="LEFTMOUSE",
+                    value="PRESS",
+                    mouse_region_x=cell_center[0],
+                    mouse_region_y=cell_center[1],
+                    shift=True,
+                ),
+            )
+        self.assertEqual(["SELECT", "SELECT"], calls[-2:])
 
         modal._matches_owner = lambda _context: False
         outside_result = modal.modal(
@@ -408,7 +515,200 @@ class PropertyModelTests(unittest.TestCase):
         finally:
             canvas_module._ACTIVE_CANVASES.pop(canvas_key, None)
 
-    def test_blender_helper_queries_the_callable_operator_registry(self):
+    def test_canvas_recreates_one_interactive_session_after_repeated_workspace_switches(self):
+        self.extension.register()
+        canvas_module = importlib.import_module(
+            "adaptive_atlas.operators.canvas"
+        )
+        editor_module = importlib.import_module("adaptive_atlas.editor")
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        scene = _Scene()
+        scene.objects = []
+        self.assertEqual(
+            {"FINISHED"},
+            operator_module.ADAPTIVEATLAS_OT_initialize().execute(
+                SimpleNamespace(scene=scene)
+            ),
+        )
+
+        class PointerValue:
+            def __init__(self, pointer, **values):
+                self.pointer = pointer
+                self.__dict__.update(values)
+
+            def as_pointer(self):
+                return self.pointer
+
+        class RedrawArea(PointerValue):
+            def __init__(self, pointer, **values):
+                super().__init__(pointer, **values)
+                self.redraws = 0
+
+            def tag_redraw(self):
+                self.redraws += 1
+
+        owner_region = PointerValue(303, type="WINDOW", width=1200, height=800)
+        owner_area = RedrawArea(
+            202,
+            type="VIEW_3D",
+            regions=[owner_region],
+        )
+        owner_screen = PointerValue(404, areas=[owner_area])
+        away_screen = PointerValue(405, areas=[])
+        layer_objects = _LayerObjects()
+        view_layer = SimpleNamespace(objects=layer_objects)
+        window = PointerValue(
+            101,
+            screen=away_screen,
+            scene=scene,
+            view_layer=view_layer,
+        )
+        window_manager = SimpleNamespace(windows=[window])
+        key = (101, 202, 303)
+        runtime_state = editor_module.get_editor_state(scene)
+        runtime_state.view_region_id = "region:r.0"
+        runtime_state.canvas_selected_region_id = "region:r.0.1"
+        runtime_state.selected_free_region_ids = (
+            "region:r.0.1",
+            "region:r.0.2",
+        )
+        expected_state = (
+            runtime_state.view_region_id,
+            runtime_state.canvas_selected_region_id,
+            runtime_state.selected_free_region_ids,
+        )
+        snapshot = editor_module.AtlasCanvasController(
+            scene,
+            editor_module.EditorState(),
+        ).snapshot(1200, 800)
+        event_calls = []
+        controller = SimpleNamespace(
+            select_from_layout=(
+                lambda *_args, **_kwargs: event_calls.append("SELECT")
+            ),
+            activate_from_layout=(
+                lambda *_args, **_kwargs: event_calls.append("ACTIVATE")
+            ),
+            perform_selected_allocation_action=(
+                lambda action, active_object=None: event_calls.append(action)
+            ),
+        )
+
+        def new_modal():
+            modal = canvas_module.ADAPTIVEATLAS_OT_canvas_modal()
+            modal._running = True
+            modal._key = key
+            modal._window = window
+            modal._window_manager = window_manager
+            modal._screen = owner_screen
+            modal._screen_pointer = 404
+            modal._area = owner_area
+            modal._region = owner_region
+            modal._scene = scene
+            modal._view_layer = view_layer
+            modal._scene_pointer = 0
+            modal._last_selection_signature = (0, ())
+            modal._timer = None
+            modal._draw_handle = None
+            modal._refresh_snapshot = lambda _context: (controller, snapshot)
+            return modal
+
+        restore_calls = []
+        original_restore = canvas_module._invoke_canvas_restore
+
+        def fake_restore(_state, area, region):
+            self.assertIs(owner_area, area)
+            self.assertIs(owner_region, region)
+            restored = new_modal()
+            canvas_module._ACTIVE_CANVASES[key] = restored
+            restore_calls.append(restored)
+            return {"RUNNING_MODAL"}
+
+        canvas_module._ACTIVE_CANVASES.clear()
+        canvas_module._SUSPENDED_CANVASES.clear()
+        canvas_module._invoke_canvas_restore = fake_restore
+        canvas_module._ACTIVE_CANVASES[key] = new_modal()
+        try:
+            for cycle in range(3):
+                window.screen = away_screen
+                self.assertEqual(0.1, canvas_module._workspace_restore_timer())
+                self.assertEqual(0, len(canvas_module._ACTIVE_CANVASES))
+                self.assertEqual(1, len(canvas_module._SUSPENDED_CANVASES))
+                suspended = canvas_module._SUSPENDED_CANVASES[key]
+                self.assertFalse(hasattr(suspended, "area"))
+                self.assertFalse(hasattr(suspended, "region"))
+
+                window.screen = owner_screen
+                self.assertEqual(0.1, canvas_module._workspace_restore_timer())
+                self.assertEqual(1, len(canvas_module._ACTIVE_CANVASES))
+                self.assertEqual(0, len(canvas_module._SUSPENDED_CANVASES))
+                self.assertEqual(cycle + 1, len(restore_calls))
+                canvas_module._workspace_restore_timer()
+                self.assertEqual(cycle + 1, len(restore_calls))
+                restored_modal = canvas_module._ACTIVE_CANVASES[key]
+                owner_context = SimpleNamespace(
+                    window=window,
+                    area=owner_area,
+                    region=owner_region,
+                    scene=scene,
+                )
+                if cycle == 0:
+                    rect = snapshot.layout.visible_cell_rects[0].screen_rect
+                    event = SimpleNamespace(
+                        type="LEFTMOUSE",
+                        value="PRESS",
+                        mouse_region_x=rect.center[0],
+                        mouse_region_y=rect.center[1],
+                        shift=False,
+                    )
+                    expected_event = "SELECT"
+                elif cycle == 1:
+                    rect = snapshot.layout.visible_cell_rects[0].screen_rect
+                    event = SimpleNamespace(
+                        type="LEFTMOUSE",
+                        value="DOUBLE_CLICK",
+                        mouse_region_x=rect.center[0],
+                        mouse_region_y=rect.center[1],
+                    )
+                    expected_event = "ACTIVATE"
+                else:
+                    rect = next(
+                        item.screen_rect
+                        for item in snapshot.layout.button_rects
+                        if item.action == "ASSIGN"
+                    )
+                    event = SimpleNamespace(
+                        type="LEFTMOUSE",
+                        value="PRESS",
+                        mouse_region_x=rect.center[0],
+                        mouse_region_y=rect.center[1],
+                    )
+                    expected_event = "ASSIGN"
+                self.assertEqual(
+                    {"RUNNING_MODAL"},
+                    restored_modal.modal(owner_context, event),
+                )
+                self.assertEqual(expected_event, event_calls[-1])
+                self.assertEqual(cycle + 1, len(event_calls))
+                self.assertEqual(
+                    expected_state,
+                    (
+                        runtime_state.view_region_id,
+                        runtime_state.canvas_selected_region_id,
+                        runtime_state.selected_free_region_ids,
+                    ),
+                )
+
+            owner_screen.areas.clear()
+            canvas_module._workspace_restore_timer()
+            self.assertEqual(0, len(canvas_module._ACTIVE_CANVASES))
+            self.assertEqual(0, len(canvas_module._SUSPENDED_CANVASES))
+        finally:
+            canvas_module._invoke_canvas_restore = original_restore
+            canvas_module._ACTIVE_CANVASES.clear()
+            canvas_module._SUSPENDED_CANVASES.clear()
+
+    def test_blender_acceptance_0_2_8_helper_passes_automated_checks(self):
         self.extension.register()
         scene = _Scene()
         obj = _Object("Acceptance Owner")
@@ -438,16 +738,15 @@ class PropertyModelTests(unittest.TestCase):
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_2_7.py"
+            / "blender_acceptance_0_2_8.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "adaptive_atlas_acceptance_0_2_7",
+            "adaptive_atlas_acceptance_0_2_8",
             helper_path,
         )
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
 
-        self.assertEqual((), helper.unavailable_operator_paths())
         helper.main()
         self.assertEqual(0, helper.FAILED)
         self.assertGreater(helper.PASSED, 0)

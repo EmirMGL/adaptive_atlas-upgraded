@@ -20,6 +20,9 @@ from ..core.allocator import (
 from ..utils.property_sync import set_locked_without_callback
 
 
+_MISSING = object()
+
+
 class RegionBridgeError(ValueError):
     """Raised when persistent project hierarchy cannot be queried safely."""
 
@@ -432,9 +435,33 @@ class BlenderRegionBridge:
             return "Object allocation metadata does not match the hierarchy."
         return ""
 
-    def _place_object(self, obj, target_region_id: str) -> BridgeActionResult:
+    def validate_object_placement(
+        self,
+        obj,
+        target_region_id: str,
+        *,
+        hint_x: int | None = None,
+        hint_y: int | None = None,
+    ) -> BridgeActionResult:
+        """Validate resolution-aware placement without changing project data."""
+        allocator = self._load_allocator()
+        target = allocator.find_region(target_region_id)
+        if target is None:
+            return self._failure(target_region_id, "Target region does not exist.")
+        if not target.is_leaf:
+            return self._failure(target_region_id, "Target region is not a leaf.")
+        if target.state is not NodeState.FREE:
+            return self._failure(target_region_id, "Region is already occupied.")
+        if target.error_message:
+            return self._failure(
+                target_region_id,
+                "Target region has an unresolved conflict.",
+            )
         if obj is None or getattr(obj, "type", None) != "MESH":
-            return self._failure(target_region_id, "Only mesh objects can be assigned.")
+            return self._failure(
+                target_region_id,
+                "Select an atlas-enabled mesh object first.",
+            )
         if not any(item is obj for item in self._scene.objects):
             return self._failure(
                 target_region_id,
@@ -444,73 +471,169 @@ class BlenderRegionBridge:
         if data is None or not data.enabled:
             return self._failure(
                 target_region_id,
-                "Only enabled mesh objects can be assigned.",
+                "Select an atlas-enabled mesh object first.",
             )
         if data.locked:
             return self._failure(target_region_id, "Object allocation is locked.")
 
-        allocator = self._load_allocator()
-        owner_uuid = data.allocation_id.strip() or uuid.uuid4().hex
-        matches = self._matching_objects(owner_uuid)
-        if matches and (len(matches) != 1 or matches[0] is not obj):
-            return self._failure(
-                target_region_id,
-                f"Allocation UUID '{owner_uuid}' is not unique in this Scene.",
-            )
-
-        owned_regions = allocator.find_owner_regions(owner_uuid)
-        if len(owned_regions) > 1:
-            return self._failure(
-                target_region_id,
-                f"Allocation UUID '{owner_uuid}' owns multiple regions.",
-            )
-        if owned_regions:
-            owned = owned_regions[0]
-            metadata_error = self._object_metadata_error(obj, owned)
-            if metadata_error:
+        owner_uuid = data.allocation_id.strip()
+        if owner_uuid:
+            matches = self._matching_objects(owner_uuid)
+            if len(matches) != 1 or matches[0] is not obj:
                 return self._failure(
                     target_region_id,
-                    metadata_error,
+                    f"Allocation UUID '{owner_uuid}' is not unique in this Scene.",
                 )
-            result = allocator.move_owner(owner_uuid, target_region_id)
-            action = "Moved"
-        else:
-            if data.allocation_state == "ALLOCATED" or data.assigned_region_id:
+            owned_regions = allocator.find_owner_regions(owner_uuid)
+            if len(owned_regions) > 1:
+                return self._failure(
+                    target_region_id,
+                    f"Allocation UUID '{owner_uuid}' owns multiple regions.",
+                )
+            if owned_regions:
+                metadata_error = self._object_metadata_error(
+                    obj,
+                    owned_regions[0],
+                )
+                if metadata_error:
+                    return self._failure(target_region_id, metadata_error)
+            elif data.allocation_state == "ALLOCATED" or data.assigned_region_id:
                 return self._failure(
                     target_region_id,
                     "Object allocation metadata does not match the hierarchy.",
                 )
-            result = allocator.reserve_region(
+        elif data.allocation_state == "ALLOCATED" or data.assigned_region_id:
+            return self._failure(
                 target_region_id,
-                owner_uuid,
-                owner_type=data.owner_type,
-                owner_label=obj.name,
+                "Object allocation metadata does not match the hierarchy.",
             )
-            action = "Assigned"
+        requested_size = (
+            target.size
+            if int(data.requested_resolution) == 0
+            else int(data.requested_resolution)
+        )
+        owner_uuid = owner_uuid or uuid.uuid4().hex
+        placement = allocator.place_owner_at_region(
+            owner_uuid,
+            target_region_id,
+            requested_size,
+            hint_x=hint_x,
+            hint_y=hint_y,
+            owner_type=data.owner_type,
+            owner_label=obj.name,
+        )
+        if not placement.success:
+            return self._from_operation(placement, "Object placement is valid.")
+        return BridgeActionResult(
+            True,
+            "Object placement is valid.",
+            placement.region_id,
+            placement.affected_region_ids,
+        )
+
+    def _place_object(
+        self,
+        obj,
+        target_region_id: str,
+        *,
+        hint_x: int | None = None,
+        hint_y: int | None = None,
+    ) -> BridgeActionResult:
+        validation = self.validate_object_placement(
+            obj,
+            target_region_id,
+            hint_x=hint_x,
+            hint_y=hint_y,
+        )
+        if not validation.success:
+            return validation
+
+        allocator = self._load_allocator()
+        data = obj.adaptive_atlas
+        owner_uuid = data.allocation_id.strip() or uuid.uuid4().hex
+        owned_regions = allocator.find_owner_regions(owner_uuid)
+        target = allocator.find_region(target_region_id)
+        requested_size = (
+            target.size
+            if int(data.requested_resolution) == 0
+            else int(data.requested_resolution)
+        )
+        result = allocator.place_owner_at_region(
+            owner_uuid,
+            target_region_id,
+            requested_size,
+            hint_x=hint_x,
+            hint_y=hint_y,
+            owner_type=data.owner_type,
+            owner_label=obj.name,
+        )
+        action = "Moved" if owned_regions else "Assigned"
 
         outcome = self._from_operation(result, "Object placement succeeded.")
         if not outcome.success or result.allocation is None:
             return outcome
 
         rectangle = result.allocation
-        data.allocation_id = owner_uuid
-        data.requested_resolution = rectangle.width
-        data.allocation_mode = "MANUAL"
-        data.assigned_x = rectangle.x
-        data.assigned_y = rectangle.y
-        data.assigned_width = rectangle.width
-        data.assigned_height = rectangle.height
-        data.assigned_region_id = rectangle.region_id
-        data.allocation_state = "ALLOCATED"
-        data.allocation_message = "Manually assigned"
-
         project = self._project
-        project.initialized = True
-        project.last_pack_success = True
-        project.last_pack_message = (
-            f"{action} '{obj.name}' to {rectangle.region_id}"
+        data_fields = (
+            "allocation_id",
+            "requested_resolution",
+            "allocation_mode",
+            "assigned_x",
+            "assigned_y",
+            "assigned_width",
+            "assigned_height",
+            "assigned_region_id",
+            "allocation_state",
+            "allocation_message",
         )
-        self._commit_allocator(allocator)
+        project_fields = (
+            "initialized",
+            "last_pack_success",
+            "last_pack_message",
+            "region_state_json",
+            "region_state_version",
+        )
+        data_before = tuple(getattr(data, field) for field in data_fields)
+        project_before = tuple(
+            getattr(project, field, _MISSING) for field in project_fields
+        )
+        try:
+            data.allocation_id = owner_uuid
+            data.allocation_mode = (
+                "AUTOMATIC"
+                if int(data.requested_resolution) == 0
+                else "MANUAL"
+            )
+            data.assigned_x = rectangle.x
+            data.assigned_y = rectangle.y
+            data.assigned_width = rectangle.width
+            data.assigned_height = rectangle.height
+            data.assigned_region_id = rectangle.region_id
+            data.allocation_state = "ALLOCATED"
+            data.allocation_message = "Manually assigned"
+
+            project.initialized = True
+            project.last_pack_success = True
+            project.last_pack_message = (
+                f"{action} '{obj.name}' to {rectangle.region_id}"
+            )
+            self._commit_allocator(allocator)
+        except Exception as error:
+            for field, value in zip(data_fields, data_before):
+                setattr(data, field, value)
+            for field, value in zip(project_fields, project_before):
+                if value is _MISSING:
+                    try:
+                        delattr(project, field)
+                    except AttributeError:
+                        pass
+                else:
+                    setattr(project, field, value)
+            return self._failure(
+                target_region_id,
+                f"Could not commit object placement safely: {error}",
+            )
         return BridgeActionResult(
             True,
             project.last_pack_message,
@@ -518,18 +641,42 @@ class BlenderRegionBridge:
             result.affected_region_ids,
         )
 
-    def assign_object(self, obj, target_region_id: str) -> BridgeActionResult:
-        """Assign an object, or atomically move it when it already owns a leaf."""
-        return self._place_object(obj, target_region_id)
+    def assign_object(
+        self,
+        obj,
+        target_region_id: str,
+        *,
+        hint_x: int | None = None,
+        hint_y: int | None = None,
+    ) -> BridgeActionResult:
+        """Assign or move using requested size and the selected location."""
+        return self._place_object(
+            obj,
+            target_region_id,
+            hint_x=hint_x,
+            hint_y=hint_y,
+        )
 
-    def move_object(self, obj, target_region_id: str) -> BridgeActionResult:
-        """Move an already allocated object to an exact free leaf."""
+    def move_object(
+        self,
+        obj,
+        target_region_id: str,
+        *,
+        hint_x: int | None = None,
+        hint_y: int | None = None,
+    ) -> BridgeActionResult:
+        """Move an allocated object atomically using resolution-aware placement."""
         if self.resolve_object_to_region(obj) is None:
             return self._failure(
                 target_region_id,
                 "Object does not own a region in the current hierarchy.",
             )
-        return self._place_object(obj, target_region_id)
+        return self._place_object(
+            obj,
+            target_region_id,
+            hint_x=hint_x,
+            hint_y=hint_y,
+        )
 
     def set_region_locked(
         self,

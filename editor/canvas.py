@@ -25,9 +25,15 @@ class CanvasSnapshot:
     view_region_id: str
     visible_regions: tuple[RegionRecord, ...]
     selected_region: RegionRecord | None
+    assign_enabled: bool
     split_enabled: bool
     merge_enabled: bool
     merge_target_region_id: str
+    lock_enabled: bool
+    unlock_enabled: bool
+    free_enabled: bool
+    pack_enabled: bool
+    repack_enabled: bool
     active_object_region_id: str
     active_object_region_is_ancestor: bool
     object_highlights: tuple["RegionObjectHighlight", ...]
@@ -431,11 +437,29 @@ class AtlasCanvasController:
             view_region_id=self.state.view_region_id,
             visible_regions=visible_regions,
             selected_region=selected_region,
+            assign_enabled=self._can_assign(selected_region, active_object),
             split_enabled=self._can_split(selected_region),
             merge_enabled=self._can_merge(merge_target),
             merge_target_region_id=(
                 "" if merge_target is None else merge_target.region_id
             ),
+            lock_enabled=bool(
+                selected_region is not None
+                and selected_region.structural_state is NodeState.OCCUPIED
+                and not selected_region.locked
+            ),
+            unlock_enabled=bool(
+                selected_region is not None
+                and selected_region.structural_state is NodeState.OCCUPIED
+                and selected_region.locked
+            ),
+            free_enabled=bool(
+                selected_region is not None
+                and selected_region.structural_state is NodeState.OCCUPIED
+                and not selected_region.locked
+            ),
+            pack_enabled=True,
+            repack_enabled=True,
             active_object_region_id=(
                 "" if active_region is None else active_region.region_id
             ),
@@ -450,6 +474,20 @@ class AtlasCanvasController:
             ),
             status_message=self.state.status_message,
         )
+
+    def _can_assign(self, region: RegionRecord | None, active_object) -> bool:
+        if (
+            region is None
+            or region.structural_state is not NodeState.FREE
+            or not region.is_leaf
+            or region.propagated_status is not RegionStatus.FREE
+            or region.error_message
+        ):
+            return False
+        return self.bridge.validate_object_placement(
+            active_object,
+            region.region_id,
+        ).success
 
     def _can_split(self, region: RegionRecord | None) -> bool:
         return bool(
@@ -509,6 +547,30 @@ class AtlasCanvasController:
                 False,
                 "Region is not visible in the current Atlas canvas view.",
                 region_id,
+            )
+        cell = next(
+            (
+                item
+                for item in layout.visible_cell_rects
+                if item.region_id == region_id
+            ),
+            None,
+        )
+        if cell is not None:
+            relative_x = min(
+                0.999999,
+                max(0.0, (x - cell.screen_rect.x) / cell.screen_rect.width),
+            )
+            relative_y = min(
+                0.999999,
+                max(0.0, (y - cell.screen_rect.y) / cell.screen_rect.height),
+            )
+            self.state.placement_hint_region_id = region_id
+            self.state.placement_hint_x = selected.x + int(
+                relative_x * selected.size
+            )
+            self.state.placement_hint_y = selected.y + int(
+                relative_y * selected.size
             )
         previous_selected_id = self.state.canvas_selected_region_id
         label = region_display_label(selected)
@@ -593,6 +655,160 @@ class AtlasCanvasController:
             region_id,
             affected_region_ids,
         )
+
+    @staticmethod
+    def _nearest_visible_region_id(
+        region_id: str,
+        visible_ids: set[str],
+    ) -> str:
+        candidate = region_id
+        while candidate and candidate != "region:r":
+            if candidate in visible_ids:
+                return candidate
+            candidate = candidate.rsplit(".", 1)[0]
+        return ""
+
+    def _normalize_after_mutation(self, preferred_region_id: str = "") -> None:
+        """Repair transient navigation/selection after hierarchy replacement."""
+        self._current_view_region()
+        visible = self.bridge.get_visible_regions(self.state.view_region_id)
+        visible_ids = {region.region_id for region in visible}
+        preferred = self._nearest_visible_region_id(
+            preferred_region_id,
+            visible_ids,
+        )
+        if not preferred:
+            preferred = self._nearest_visible_region_id(
+                self.state.canvas_selected_region_id,
+                visible_ids,
+            )
+        self.state.canvas_selected_region_id = preferred
+        self.state.canvas_selection_initialized = bool(preferred)
+        self.state.selected_free_region_ids = ()
+        self.state.placement_hint_region_id = ""
+        self.state.placement_hint_x = -1
+        self.state.placement_hint_y = -1
+        self.state.request_refresh()
+
+    def assign_selected(self, active_object) -> BridgeActionResult:
+        """Assign or atomically move the active object to the selected FREE leaf."""
+        visible = self._current_visible_regions()
+        selected = self._selected_visible_region(visible)
+        if selected is None:
+            return self._navigation_result(False, "Select a region first.")
+        previous = self.bridge.resolve_object_to_region(active_object)
+        has_hint = self.state.placement_hint_region_id == selected.region_id
+        result = self.bridge.assign_object(
+            active_object,
+            selected.region_id,
+            hint_x=self.state.placement_hint_x if has_hint else None,
+            hint_y=self.state.placement_hint_y if has_hint else None,
+        )
+        if not result.success:
+            return self._navigation_result(
+                False,
+                result.message,
+                result.region_id,
+                result.affected_region_ids,
+            )
+        action = "Moved" if previous is not None else "Assigned"
+        owner_name = getattr(active_object, "name", "Object")
+        self.state.contextual_owner_uuid = ""
+        self.state.active_owner_uuid = active_object.adaptive_atlas.allocation_id
+        self._normalize_after_mutation(result.region_id)
+        allocated = self.bridge.find_region(result.region_id)
+        allocated_size = selected.size if allocated is None else allocated.size
+        return self._navigation_result(
+            True,
+            f"{action} {owner_name} to {allocated_size}\N{SUPERSCRIPT TWO}.",
+            result.region_id,
+            result.affected_region_ids,
+        )
+
+    def perform_selected_allocation_action(
+        self,
+        action: str,
+        active_object=None,
+    ) -> BridgeActionResult:
+        """Run an editor allocation action through the canonical bridge."""
+        if action == "ASSIGN":
+            return self.assign_selected(active_object)
+
+        visible = self._current_visible_regions()
+        selected = self._selected_visible_region(visible)
+        if selected is None:
+            return self._navigation_result(False, "Select a region first.")
+        operations = {
+            "LOCK": self.bridge.lock_region,
+            "UNLOCK": self.bridge.unlock_region,
+            "FREE": self.bridge.free_region,
+        }
+        operation = operations.get(action)
+        if operation is None:
+            return self._navigation_result(False, "Unknown allocation action.")
+
+        owner_name = selected.owner_label or "allocation"
+        result = operation(selected.region_id)
+        if not result.success:
+            return self._navigation_result(
+                False,
+                result.message,
+                result.region_id,
+                result.affected_region_ids,
+            )
+        message = {
+            "LOCK": f"Locked {owner_name}.",
+            "UNLOCK": f"Unlocked {owner_name}.",
+            "FREE": f"Freed {owner_name}.",
+        }[action]
+        self._normalize_after_mutation(result.region_id)
+        return self._navigation_result(
+            True,
+            message,
+            result.region_id,
+            result.affected_region_ids,
+        )
+
+    def activate_from_layout(
+        self,
+        layout: EditorLayout,
+        x: float,
+        y: float,
+        *,
+        active_object=None,
+        view_layer=None,
+    ) -> BridgeActionResult:
+        """Apply the deliberate double-click action for one canonical cell."""
+        selected = self.select_from_layout(
+            layout,
+            x,
+            y,
+            view_layer=view_layer,
+        )
+        if not selected.success:
+            return selected
+        region = self.bridge.find_region(selected.region_id)
+        if region is None:
+            return self._navigation_result(False, "Target region does not exist.")
+        if region.structural_state is NodeState.SPLIT:
+            return self.enter_selected()
+        if region.structural_state is NodeState.FREE:
+            return self.assign_selected(active_object)
+        return self._navigation_result(
+            False,
+            "Region is already occupied.",
+            region.region_id,
+        )
+
+    def apply_project_action_result(
+        self,
+        success: bool,
+        message: str,
+    ) -> BridgeActionResult:
+        """Refresh transient state after canonical Pack/Repack backend work."""
+        if success:
+            self._normalize_after_mutation(self.state.canvas_selected_region_id)
+        return self._navigation_result(success, message)
 
     def enter_selected(self) -> BridgeActionResult:
         """Enter the selected split region without changing the hierarchy."""

@@ -263,22 +263,25 @@ class OperatorTransactionTests(unittest.TestCase):
         )
 
         self.assertTrue(success)
-        self.assertEqual(256, allocation.requested_resolution)
+        self.assertEqual(128, allocation.requested_resolution)
         self.assertEqual("MANUAL", allocation.allocation_mode)
-        self.assertEqual(target.region_id, allocation.assigned_region_id)
-        self.assertEqual((256, 0, 256, 256), (
+        self.assertTrue(allocation.assigned_region_id.startswith(target.region_id + "."))
+        self.assertEqual((384, 128, 128, 128), (
             allocation.assigned_x,
             allocation.assigned_y,
             allocation.assigned_width,
             allocation.assigned_height,
         ))
         restored = HierarchicalAtlasAllocator.from_json(project.region_state_json)
-        self.assertEqual(target.region_id, restored.find_node("object-a").region_id)
+        self.assertEqual(
+            allocation.assigned_region_id,
+            restored.find_node("object-a").region_id,
+        )
 
         occupied = next(
             node
             for node in restored.get_current_leaf_regions()
-            if node.region_id != target.region_id
+            if node.region_id != allocation.assigned_region_id
         )
         self.assertTrue(restored.reserve_region(occupied.region_id, "object-b").success)
         project.region_state_json = restored.to_json()

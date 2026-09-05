@@ -17,6 +17,9 @@ class EditorState:
     canvas_selected_region_id: str = ""
     canvas_selection_initialized: bool = False
     selected_free_region_ids: tuple[str, ...] = ()
+    placement_hint_region_id: str = ""
+    placement_hint_x: int = -1
+    placement_hint_y: int = -1
     hovered_region_id: str = ""
     active_owner_uuid: str = ""
     contextual_owner_uuid: str = ""

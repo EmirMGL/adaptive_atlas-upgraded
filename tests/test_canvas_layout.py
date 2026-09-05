@@ -29,6 +29,9 @@ def _scene(allocator: HierarchicalAtlasAllocator):
             atlas_size=allocator.atlas_size,
             default_cell_size=allocator.default_cell_size,
             minimum_region_size=allocator.minimum_size,
+            initialized=True,
+            last_pack_success=False,
+            last_pack_message="",
             region_state_json=allocator.to_json(),
             region_state_version=1,
         ),
@@ -73,6 +76,27 @@ def _allocated_mesh(name, owner_uuid, region, *, locked=False):
             assigned_region_id=region.region_id,
             allocation_state="ALLOCATED",
             allocation_message="Packed",
+        ),
+    )
+
+
+def _unallocated_mesh(name, *, requested=128, mode="AUTOMATIC"):
+    return _SelectableMesh(
+        name,
+        SimpleNamespace(
+            enabled=True,
+            allocation_id="",
+            owner_type="OBJECT",
+            requested_resolution=requested,
+            allocation_mode=mode,
+            locked=False,
+            assigned_x=-1,
+            assigned_y=-1,
+            assigned_width=0,
+            assigned_height=0,
+            assigned_region_id="",
+            allocation_state="UNALLOCATED",
+            allocation_message="",
         ),
     )
 
@@ -642,7 +666,19 @@ class CanvasLayoutTests(unittest.TestCase):
             button.action: button for button in snapshot.layout.button_rects
         }
         self.assertEqual(
-            {"CLOSE", "BACK", "ENTER", "SPLIT", "MERGE"},
+            {
+                "CLOSE",
+                "BACK",
+                "ENTER",
+                "SPLIT",
+                "MERGE",
+                "ASSIGN",
+                "LOCK",
+                "UNLOCK",
+                "FREE",
+                "PACK",
+                "REPACK",
+            },
             set(buttons),
         )
         for action, button in buttons.items():
@@ -677,6 +713,298 @@ class CanvasLayoutTests(unittest.TestCase):
             controller.snapshot(1200, 800).status_message,
         )
         self.assertEqual(persistent_before, scene.adaptive_atlas.region_state_json)
+
+    def test_manual_assignment_move_lock_unlock_and_free_use_bridge_state(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        split_parent = allocator.find_region_by_geometry(0, 0, 256)
+        self.assertTrue(allocator.split_region(split_parent.region_id).success)
+        scene = _scene(allocator)
+        owner = _unallocated_mesh("Object A", requested=256)
+        scene.objects.append(owner)
+        state = EditorState(view_region_id=split_parent.region_id)
+        controller = AtlasCanvasController(scene, state)
+
+        nested = controller.snapshot(1200, 800, active_object=owner)
+        target_128 = nested.visible_regions[0]
+        target_cell = next(
+            cell
+            for cell in nested.layout.visible_cell_rects
+            if cell.region_id == target_128.region_id
+        )
+        controller.select_from_layout(nested.layout, *target_cell.screen_rect.center)
+        self.assertTrue(controller.snapshot(1200, 800, owner).assign_enabled)
+        assigned = controller.assign_selected(owner)
+        self.assertTrue(assigned.success)
+        self.assertEqual(split_parent.region_id, owner.adaptive_atlas.assigned_region_id)
+        self.assertEqual(256, owner.adaptive_atlas.requested_resolution)
+        self.assertEqual("MANUAL", owner.adaptive_atlas.allocation_mode)
+
+        overview = controller.snapshot(1200, 800, active_object=owner)
+        target_256 = next(
+            region
+            for region in overview.visible_regions
+            if (region.x, region.y, region.size) == (256, 0, 256)
+        )
+        target_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == target_256.region_id
+        )
+        controller.select_from_layout(overview.layout, *target_cell.screen_rect.center)
+        moved = controller.assign_selected(owner)
+        self.assertTrue(moved.success)
+        self.assertEqual(target_256.region_id, owner.adaptive_atlas.assigned_region_id)
+        self.assertEqual(256, owner.adaptive_atlas.requested_resolution)
+        after_move = HierarchicalAtlasAllocator.from_json(
+            scene.adaptive_atlas.region_state_json
+        )
+        self.assertIs(
+            NodeState.FREE,
+            after_move.find_region(split_parent.region_id).state,
+        )
+        self.assertEqual(1, len(after_move.find_owner_regions(owner.adaptive_atlas.allocation_id)))
+
+        locked = controller.perform_selected_allocation_action("LOCK")
+        self.assertTrue(locked.success)
+        locked_state = scene.adaptive_atlas.region_state_json
+        locked_metadata = tuple(owner.adaptive_atlas.__dict__.values())
+
+        overview = controller.snapshot(1200, 800, active_object=owner)
+        blocked_target = next(
+            region
+            for region in overview.visible_regions
+            if (region.x, region.y, region.size) == (0, 256, 256)
+        )
+        blocked_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == blocked_target.region_id
+        )
+        controller.select_from_layout(
+            overview.layout,
+            *blocked_cell.screen_rect.center,
+        )
+        blocked = controller.assign_selected(owner)
+        self.assertFalse(blocked.success)
+        self.assertIn("locked", blocked.message.lower())
+        self.assertEqual(locked_state, scene.adaptive_atlas.region_state_json)
+        self.assertEqual(locked_metadata, tuple(owner.adaptive_atlas.__dict__.values()))
+
+        overview = controller.snapshot(1200, 800, active_object=owner)
+        owner_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == owner.adaptive_atlas.assigned_region_id
+        )
+        controller.select_from_layout(overview.layout, *owner_cell.screen_rect.center)
+        self.assertTrue(
+            controller.perform_selected_allocation_action("UNLOCK").success
+        )
+        overview = controller.snapshot(1200, 800, active_object=owner)
+        blocked_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == blocked_target.region_id
+        )
+        controller.select_from_layout(
+            overview.layout,
+            *blocked_cell.screen_rect.center,
+        )
+        self.assertTrue(controller.assign_selected(owner).success)
+        self.assertEqual(blocked_target.region_id, owner.adaptive_atlas.assigned_region_id)
+
+        latest = controller.snapshot(1200, 800, active_object=owner)
+        self.assertTrue(latest.lock_enabled)
+        self.assertTrue(latest.free_enabled)
+        self.assertFalse(latest.unlock_enabled)
+        self.assertTrue(controller.perform_selected_allocation_action("FREE").success)
+        self.assertEqual("UNALLOCATED", owner.adaptive_atlas.allocation_state)
+        self.assertEqual("", owner.adaptive_atlas.assigned_region_id)
+        self.assertEqual(256, owner.adaptive_atlas.requested_resolution)
+
+    def test_manual_larger_leaf_uses_click_location_without_changing_request(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        self.assertTrue(allocator.merge_region("region:r").success)
+        scene = _scene(allocator)
+        owner = _unallocated_mesh("Object A", requested=256)
+        scene.objects.append(owner)
+        controller = AtlasCanvasController(scene, EditorState())
+        snapshot = controller.snapshot(1200, 800, active_object=owner)
+        cell = snapshot.layout.visible_cell_rects[0]
+        click = (
+            cell.screen_rect.x + cell.screen_rect.width * 0.2,
+            cell.screen_rect.y + cell.screen_rect.height * 0.2,
+        )
+
+        self.assertTrue(
+            controller.select_from_layout(snapshot.layout, *click).success
+        )
+        result = controller.assign_selected(owner)
+
+        self.assertTrue(result.success)
+        self.assertEqual(256, owner.adaptive_atlas.requested_resolution)
+        self.assertEqual((0, 0, 256, 256), (
+            owner.adaptive_atlas.assigned_x,
+            owner.adaptive_atlas.assigned_y,
+            owner.adaptive_atlas.assigned_width,
+            owner.adaptive_atlas.assigned_height,
+        ))
+        restored = HierarchicalAtlasAllocator.from_json(
+            scene.adaptive_atlas.region_state_json
+        )
+        self.assertEqual(1, len(restored.find_owner_regions(
+            owner.adaptive_atlas.allocation_id
+        )))
+        self.assertIs(NodeState.SPLIT, restored.root.state)
+
+    def test_manual_collapse_rejection_and_failed_move_restore_everything(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        blocked_parent = allocator.find_region_by_geometry(0, 0, 256)
+        self.assertTrue(allocator.split_region(blocked_parent.region_id).success)
+        blocked_child, occupied_sibling = allocator.get_children(
+            blocked_parent.region_id
+        )[:2]
+        self.assertTrue(
+            allocator.reserve_region(occupied_sibling.region_id, "other").success
+        )
+        source = allocator.find_region_by_geometry(256, 0, 256)
+        self.assertTrue(allocator.reserve_region(source.region_id, "owner-a").success)
+        scene = _scene(allocator)
+        owner = _allocated_mesh("Object A", "owner-a", source)
+        owner.adaptive_atlas.requested_resolution = 256
+        other = _allocated_mesh("Other", "other", occupied_sibling)
+        scene.objects.extend((owner, other))
+        before_project = scene.adaptive_atlas.region_state_json
+        before_object = tuple(owner.adaptive_atlas.__dict__.values())
+        bridge = AtlasCanvasController(scene, EditorState()).bridge
+
+        result = bridge.assign_object(
+            owner,
+            blocked_child.region_id,
+            hint_x=blocked_child.x,
+            hint_y=blocked_child.y,
+        )
+
+        self.assertFalse(result.success)
+        self.assertIn("without disturbing", result.message)
+        self.assertEqual(before_project, scene.adaptive_atlas.region_state_json)
+        self.assertEqual(before_object, tuple(owner.adaptive_atlas.__dict__.values()))
+        restored = HierarchicalAtlasAllocator.from_json(before_project)
+        self.assertEqual(source.region_id, restored.find_node("owner-a").region_id)
+        self.assertEqual(
+            occupied_sibling.region_id,
+            restored.find_node("other").region_id,
+        )
+
+    def test_auto_placement_adopts_clicked_leaf_and_remains_auto(self):
+        allocator = HierarchicalAtlasAllocator(256, 32, 256)
+        parent = allocator.root
+        self.assertTrue(allocator.split_region(parent.region_id).success)
+        target = allocator.get_children(parent.region_id)[0]
+        scene = _scene(allocator)
+        owner = _unallocated_mesh("Auto Object", requested=0, mode="AUTOMATIC")
+        scene.objects.append(owner)
+
+        result = AtlasCanvasController(scene, EditorState()).bridge.assign_object(
+            owner,
+            target.region_id,
+        )
+
+        self.assertTrue(result.success)
+        self.assertEqual(0, owner.adaptive_atlas.requested_resolution)
+        self.assertEqual("AUTOMATIC", owner.adaptive_atlas.allocation_mode)
+        self.assertEqual(128, owner.adaptive_atlas.assigned_width)
+        self.assertEqual(target.region_id, owner.adaptive_atlas.assigned_region_id)
+
+    def test_manual_collapse_rejects_locked_and_conflicted_subtrees_cleanly(self):
+        for condition in ("LOCKED", "CONFLICT"):
+            with self.subTest(condition=condition):
+                allocator = HierarchicalAtlasAllocator(256, 32, 256)
+                self.assertTrue(allocator.split_region(allocator.root.region_id).success)
+                target, blocker = allocator.root.children[:2]
+                if condition == "LOCKED":
+                    self.assertTrue(
+                        allocator.reserve_region(
+                            blocker.region_id,
+                            "blocker",
+                            locked=True,
+                        ).success
+                    )
+                else:
+                    self.assertTrue(
+                        allocator.mark_region_error(blocker.region_id, "conflict")
+                    )
+                scene = _scene(allocator)
+                owner = _unallocated_mesh("Object A", requested=256)
+                scene.objects.append(owner)
+                before_project = scene.adaptive_atlas.region_state_json
+                before_object = tuple(owner.adaptive_atlas.__dict__.values())
+
+                result = AtlasCanvasController(
+                    scene,
+                    EditorState(),
+                ).bridge.assign_object(owner, target.region_id)
+
+                self.assertFalse(result.success)
+                self.assertEqual(before_project, scene.adaptive_atlas.region_state_json)
+                self.assertEqual(
+                    before_object,
+                    tuple(owner.adaptive_atlas.__dict__.values()),
+                )
+
+    def test_double_click_context_assigns_enters_and_never_steals(self):
+        allocator = HierarchicalAtlasAllocator(512, 32, 256)
+        split_parent = allocator.find_region_by_geometry(0, 0, 256)
+        self.assertTrue(allocator.split_region(split_parent.region_id).success)
+        occupied = allocator.find_region_by_geometry(256, 0, 256)
+        self.assertTrue(allocator.reserve_region(occupied.region_id, "other").success)
+        scene = _scene(allocator)
+        active = _unallocated_mesh("Active")
+        other = _allocated_mesh("Other", "other", occupied)
+        scene.objects.extend((active, other))
+        controller = AtlasCanvasController(scene, EditorState())
+        overview = controller.snapshot(1200, 800, active_object=active)
+
+        split_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == split_parent.region_id
+        )
+        entered = controller.activate_from_layout(
+            overview.layout,
+            *split_cell.screen_rect.center,
+            active_object=active,
+        )
+        self.assertTrue(entered.success)
+        self.assertEqual(split_parent.region_id, controller.state.view_region_id)
+
+        nested = controller.snapshot(1200, 800, active_object=active)
+        free_cell = nested.layout.visible_cell_rects[0]
+        assigned = controller.activate_from_layout(
+            nested.layout,
+            *free_cell.screen_rect.center,
+            active_object=active,
+        )
+        self.assertTrue(assigned.success)
+        self.assertEqual(free_cell.region_id, active.adaptive_atlas.assigned_region_id)
+
+        controller.back()
+        overview = controller.snapshot(1200, 800, active_object=active)
+        occupied_cell = next(
+            cell
+            for cell in overview.layout.visible_cell_rects
+            if cell.region_id == occupied.region_id
+        )
+        before = scene.adaptive_atlas.region_state_json
+        rejected = controller.activate_from_layout(
+            overview.layout,
+            *occupied_cell.screen_rect.center,
+            active_object=active,
+        )
+        self.assertFalse(rejected.success)
+        self.assertIn("occupied", rejected.message.lower())
+        self.assertEqual(before, scene.adaptive_atlas.region_state_json)
+        self.assertEqual(free_cell.region_id, active.adaptive_atlas.assigned_region_id)
 
     def test_saved_allocations_are_visible_immediately_without_repacking(self):
         allocator = HierarchicalAtlasAllocator(512, 32, 256)

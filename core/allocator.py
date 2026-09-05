@@ -873,6 +873,186 @@ class HierarchicalAtlasAllocator:
             effective_size=node.size,
         )
 
+    def place_owner_at_region(
+        self,
+        owner_id: str,
+        target_region_id: str,
+        requested_size: int,
+        *,
+        hint_x: int | None = None,
+        hint_y: int | None = None,
+        owner_type: str = "OBJECT",
+        owner_label: str = "",
+    ) -> RegionOperationResult:
+        """Atomically place one owner at a canonical size near a free leaf.
+
+        ``target_region_id`` identifies the clicked FREE leaf. The optional
+        pixel hint selects the canonical requested-size cell containing the
+        click when the selected leaf is larger than ``requested_size``.
+        """
+        if not owner_id:
+            return self._region_failure(
+                target_region_id,
+                "EMPTY_OWNER_ID",
+                "Allocation owner identifier cannot be empty.",
+            )
+        if not _is_power_of_two(requested_size):
+            return self._region_failure(
+                target_region_id,
+                "INVALID_SIZE",
+                "Requested allocation size must be a power of two.",
+            )
+        if (
+            requested_size < self.minimum_size
+            or requested_size > self.atlas_size
+        ):
+            return self._region_failure(
+                target_region_id,
+                "SIZE_OUT_OF_RANGE",
+                f"Requested allocation size must be within "
+                f"{self.minimum_size}..{self.atlas_size} pixels.",
+            )
+
+        source_regions = self.find_owner_regions(owner_id)
+        if len(source_regions) > 1:
+            return self._region_failure(
+                target_region_id,
+                "DUPLICATE_OWNER",
+                f"Owner '{owner_id}' owns multiple regions.",
+            )
+        source = source_regions[0] if source_regions else None
+        if source is not None and source.locked:
+            return self._region_failure(
+                target_region_id,
+                "ALLOCATION_LOCKED",
+                "Object allocation is locked.",
+            )
+
+        target = self.find_region(target_region_id)
+        if target is None:
+            return self._region_failure(
+                target_region_id,
+                "REGION_NOT_FOUND",
+                "Target region not found.",
+            )
+        if target.state is NodeState.SPLIT or not target.is_leaf:
+            return self._region_failure(
+                target_region_id,
+                "REGION_IS_SPLIT",
+                "Target region is not a leaf.",
+            )
+        if target.state is NodeState.OCCUPIED:
+            return self._region_failure(
+                target_region_id,
+                "REGION_OCCUPIED",
+                "Region is already occupied.",
+            )
+        if target.error_message:
+            return self._region_failure(
+                target_region_id,
+                "REGION_ERROR",
+                "Target region has an unresolved conflict.",
+            )
+
+        point_x = target.x + target.size // 2 if hint_x is None else int(hint_x)
+        point_y = target.y + target.size // 2 if hint_y is None else int(hint_y)
+        if not (
+            target.x <= point_x < target.x + target.size
+            and target.y <= point_y < target.y + target.size
+        ):
+            return self._region_failure(
+                target_region_id,
+                "HINT_OUTSIDE_TARGET",
+                "Placement location is outside the selected region.",
+            )
+
+        target_x = (point_x // requested_size) * requested_size
+        target_y = (point_y // requested_size) * requested_size
+        if requested_size >= target.size:
+            canonical = self.find_region_by_geometry(
+                target_x,
+                target_y,
+                requested_size,
+            )
+            if canonical is None or not self._subtree_is_completely_free(canonical):
+                return self._region_failure(
+                    target_region_id,
+                    "TARGET_SUBTREE_NOT_FREE",
+                    "Cannot form the requested region without disturbing "
+                    "occupied, locked, conflicted, or invalid hierarchy state.",
+                )
+
+        candidate = self.clone()
+        source_region_id = ""
+        if source is not None:
+            source_path = candidate._find_path(
+                lambda node: (
+                    node.state is NodeState.OCCUPIED
+                    and node.allocation_id == owner_id
+                )
+            )
+            if source_path is None:
+                return self._region_failure(
+                    target_region_id,
+                    "CANDIDATE_MISMATCH",
+                    "Unable to construct placement candidate.",
+                )
+            source_region_id = source_path[-1].region_id
+            candidate._clear_occupied_node(source_path[-1])
+            candidate._collapse_after_free(source_path)
+
+        reservation = candidate._reserve_in_place(
+            AllocationRect(
+                allocation_id=owner_id,
+                x=target_x,
+                y=target_y,
+                width=requested_size,
+                height=requested_size,
+                owner_type=owner_type,
+                owner_label=owner_label,
+            )
+        )
+        if not reservation.success or reservation.allocation is None:
+            message = (
+                reservation.failure.message
+                if reservation.failure is not None
+                else "Could not form the requested region safely."
+            )
+            return self._region_failure(
+                target_region_id,
+                "PLACEMENT_FAILED",
+                message,
+            )
+
+        errors = candidate.validate_invariants()
+        if errors:
+            return self._region_failure(
+                target_region_id,
+                "INVALID_RESULT",
+                errors[0],
+            )
+        rectangle = reservation.allocation
+        affected = tuple(
+            dict.fromkeys(
+                item
+                for item in (
+                    source_region_id,
+                    target_region_id,
+                    rectangle.region_id,
+                )
+                if item
+            )
+        )
+        self.root = candidate.root
+        return RegionOperationResult(
+            success=True,
+            region_id=rectangle.region_id,
+            source_region_id=source_region_id,
+            affected_region_ids=affected,
+            allocation=rectangle,
+            effective_size=rectangle.width,
+        )
+
     def free_region(self, region_id: str) -> RegionOperationResult:
         """Transactionally free one unlocked occupied leaf by stable region ID."""
         candidate = self.clone()

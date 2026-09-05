@@ -124,15 +124,15 @@ def _build_candidate_layout(scene):
     return result, owners, None
 
 
-def _run_transactional_pack(operator, context):
-    project = context.scene.adaptive_atlas
-    result, owners, preflight_error = _build_candidate_layout(context.scene)
+def run_scene_pack(scene) -> tuple[bool, str]:
+    """Run the existing transactional pack backend without UI coupling."""
+    project = scene.adaptive_atlas
+    result, owners, preflight_error = _build_candidate_layout(scene)
 
     if preflight_error:
         project.last_pack_success = False
         project.last_pack_message = preflight_error
-        operator.report({"ERROR"}, preflight_error)
-        return {"CANCELLED"}
+        return False, preflight_error
 
     if result is None or not result.success:
         failures = () if result is None else result.failures
@@ -145,8 +145,7 @@ def _run_transactional_pack(operator, context):
             message = f"{message} ({len(failures)} failures total)"
         project.last_pack_success = False
         project.last_pack_message = message
-        operator.report({"ERROR"}, message)
-        return {"CANCELLED"}
+        return False, message
 
     by_id = {rect.allocation_id: rect for rect in result.allocations}
     for obj, allocation_id in owners:
@@ -170,8 +169,14 @@ def _run_transactional_pack(operator, context):
         f"Packed {len(result.allocations)} allocations; "
         f"preserved {locked_count} locked"
     )
-    operator.report({"INFO"}, project.last_pack_message)
-    return {"FINISHED"}
+    _notify_canvas_data_changed(scene)
+    return True, project.last_pack_message
+
+
+def _run_transactional_pack(operator, context):
+    success, message = run_scene_pack(context.scene)
+    operator.report({"INFO"} if success else {"ERROR"}, message)
+    return {"FINISHED"} if success else {"CANCELLED"}
 
 
 def _selected_mesh_objects(context) -> list:
@@ -373,60 +378,14 @@ def synchronize_lock_property_change(scene, obj, locked: bool) -> None:
 
 
 def assign_object_to_region(scene, obj, target_region_id: str):
-    """Transactionally assign or move one Blender object to an exact leaf.
+    """Use the canonical resolution-aware bridge for non-visual placement."""
+    from ..editor.bridge import BlenderRegionBridge
 
-    This is the non-visual bridge intended for the later Atlas Editor. On
-    success it synchronizes requested resolution to the selected leaf size.
-    """
-    project = scene.adaptive_atlas
-    data = obj.adaptive_atlas
-    if obj.type != "MESH" or not data.enabled:
-        return False, "Only enabled mesh objects can be assigned"
-    if data.locked:
-        return False, "Object allocation is locked."
-
-    allocator, error = _load_project_allocator(project, scene)
-    if error:
-        return False, error
-
-    owner_id = data.allocation_id.strip() or uuid.uuid4().hex
-    existing = allocator.find_owner_regions(owner_id)
-    if existing:
-        result = allocator.move_owner(owner_id, target_region_id)
-    else:
-        result = allocator.reserve_region(
-            target_region_id,
-            owner_id,
-            owner_type=data.owner_type,
-            owner_label=obj.name,
-        )
-
-    if not result.success or result.allocation is None:
-        message = (
-            result.failure.message
-            if result.failure is not None
-            else "Manual region assignment failed"
-        )
-        return False, message
-
-    rect = result.allocation
-    data.allocation_id = owner_id
-    data.requested_resolution = rect.width
-    data.allocation_mode = "MANUAL"
-    data.assigned_x = rect.x
-    data.assigned_y = rect.y
-    data.assigned_width = rect.width
-    data.assigned_height = rect.height
-    data.assigned_region_id = rect.region_id
-    data.allocation_state = "ALLOCATED"
-    data.allocation_message = "Manually assigned"
-
-    project.initialized = True
-    project.last_pack_success = True
-    project.last_pack_message = f"Assigned '{obj.name}' to {rect.region_id}"
-    project.region_state_json = allocator.to_json()
-    project.region_state_version = 1
-    return True, project.last_pack_message
+    result = BlenderRegionBridge(scene).assign_object(obj, target_region_id)
+    if not result.success:
+        return False, result.message
+    _notify_canvas_data_changed(scene)
+    return True, result.message
 
 
 class ADAPTIVEATLAS_OT_pack_allocations(bpy.types.Operator):
@@ -530,6 +489,7 @@ class ADAPTIVEATLAS_OT_free_selected(bpy.types.Operator):
         project.last_pack_message = (
             "Allocations freed; pack again to rebuild the layout"
         )
+        _notify_canvas_data_changed(context.scene)
         self.report({"INFO"}, f"Freed {len(selected)} allocation(s)")
         return {"FINISHED"}
 

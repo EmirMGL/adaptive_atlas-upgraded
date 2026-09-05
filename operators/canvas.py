@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import time
+
 import bpy
 
 from ..core.allocation_models import NodeState
@@ -17,9 +20,24 @@ from ..editor import (
     region_info_lines,
     resolve_region_selection_presentations,
 )
+from .allocation import run_scene_pack
 
 
 _ACTIVE_CANVASES = {}
+_SUSPENDED_CANVASES = {}
+_RESTORE_TIMER_REGISTERED = False
+
+
+@dataclass(slots=True)
+class _CanvasRestoreState:
+    """Minimal session identity retained while its workspace is inactive."""
+
+    key: tuple[int, int, int]
+    window: object
+    window_manager: object
+    screen: object
+    scene: object
+    scene_pointer: int
 
 _POINTER_EVENTS = {
     "LEFTMOUSE",
@@ -59,13 +77,175 @@ def _find_window_region(area):
     )
 
 
+def _owner_area_still_exists(window_manager, screen, key) -> bool:
+    """Return whether a suspended canvas's exact owning UI region survives."""
+    try:
+        if screen is None:
+            return False
+        windows = getattr(window_manager, "windows", None)
+        if windows is not None and not any(
+            _pointer(window) == key[0] for window in windows
+        ):
+            return False
+        exact_area = next(
+            (area for area in screen.areas if _pointer(area) == key[1]),
+            None,
+        )
+        if exact_area is None or exact_area.type != "VIEW_3D":
+            return False
+        return any(
+            _pointer(region) == key[2] and region.type == "WINDOW"
+            for region in exact_area.regions
+        )
+    except (AttributeError, ReferenceError, TypeError):
+        return False
+
+
+def _resolve_owner_area_region(screen, key):
+    """Re-resolve UI elements by pointer instead of retaining stale wrappers."""
+    try:
+        area = next(
+            (item for item in screen.areas if _pointer(item) == key[1]),
+            None,
+        )
+        if area is None or area.type != "VIEW_3D":
+            return None, None
+        region = next(
+            (
+                item
+                for item in area.regions
+                if _pointer(item) == key[2] and item.type == "WINDOW"
+            ),
+            None,
+        )
+        return area, region
+    except (AttributeError, ReferenceError, TypeError):
+        return None, None
+
+
+def _restore_timer_api():
+    return getattr(getattr(bpy, "app", None), "timers", None)
+
+
+def _ensure_workspace_restore_timer() -> None:
+    global _RESTORE_TIMER_REGISTERED
+    timers = _restore_timer_api()
+    if timers is None or _RESTORE_TIMER_REGISTERED:
+        return
+    try:
+        if not timers.is_registered(_workspace_restore_timer):
+            timers.register(_workspace_restore_timer, first_interval=0.1)
+        _RESTORE_TIMER_REGISTERED = True
+    except (AttributeError, RuntimeError, ValueError):
+        _RESTORE_TIMER_REGISTERED = False
+
+
+def _unregister_workspace_restore_timer() -> None:
+    global _RESTORE_TIMER_REGISTERED
+    timers = _restore_timer_api()
+    if timers is not None:
+        try:
+            if timers.is_registered(_workspace_restore_timer):
+                timers.unregister(_workspace_restore_timer)
+        except (AttributeError, RuntimeError, ValueError):
+            pass
+    _RESTORE_TIMER_REGISTERED = False
+
+
+def _invoke_canvas_restore(state, area, region):
+    with bpy.context.temp_override(
+        window=state.window,
+        area=area,
+        region=region,
+    ):
+        return bpy.ops.adaptive_atlas.canvas_modal("INVOKE_DEFAULT")
+
+
+def _suspend_canvas(operator) -> None:
+    """Detach draw/input resources while retaining only safe session identity."""
+    if operator._key is None:
+        operator._finish()
+        return
+    _SUSPENDED_CANVASES[operator._key] = _CanvasRestoreState(
+        key=operator._key,
+        window=operator._window,
+        window_manager=operator._window_manager,
+        screen=operator._screen,
+        scene=operator._scene,
+        scene_pointer=operator._scene_pointer,
+    )
+    operator._finish()
+    _ensure_workspace_restore_timer()
+
+
+def _workspace_restore_timer():
+    """Detach inactive workspace handlers and recreate one fresh modal on return."""
+    global _RESTORE_TIMER_REGISTERED
+    for operator in tuple(_ACTIVE_CANVASES.values()):
+        if not getattr(operator, "_running", False):
+            continue
+        if not operator._owner_still_exists():
+            operator._finish()
+            continue
+        try:
+            owner_active = (
+                _pointer(operator._window.screen) == operator._screen_pointer
+            )
+        except (AttributeError, ReferenceError, TypeError):
+            owner_active = False
+        if not owner_active:
+            _suspend_canvas(operator)
+
+    for key, state in tuple(_SUSPENDED_CANVASES.items()):
+        if not _owner_area_still_exists(
+            state.window_manager,
+            state.screen,
+            key,
+        ):
+            _SUSPENDED_CANVASES.pop(key, None)
+            continue
+        try:
+            if (
+                _pointer(state.window.screen) != _pointer(state.screen)
+                or _pointer(state.window.scene) != state.scene_pointer
+            ):
+                continue
+        except (AttributeError, ReferenceError, TypeError):
+            _SUSPENDED_CANVASES.pop(key, None)
+            continue
+        if key in _ACTIVE_CANVASES:
+            _SUSPENDED_CANVASES.pop(key, None)
+            continue
+        area, region = _resolve_owner_area_region(state.screen, key)
+        if area is None or region is None:
+            _SUSPENDED_CANVASES.pop(key, None)
+            continue
+
+        _SUSPENDED_CANVASES.pop(key, None)
+        try:
+            result = _invoke_canvas_restore(state, area, region)
+        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
+            result = {"CANCELLED"}
+        if "RUNNING_MODAL" not in result and key not in _ACTIVE_CANVASES:
+            _SUSPENDED_CANVASES[key] = state
+
+    if _ACTIVE_CANVASES or _SUSPENDED_CANVASES:
+        return 0.1
+    _RESTORE_TIMER_REGISTERED = False
+    return None
+
+
 def canvas_is_open(window, area) -> bool:
     """Return whether the exact 3D View already owns a running canvas."""
     region = _find_window_region(area)
     if region is None:
         return False
-    operator = _ACTIVE_CANVASES.get(_canvas_key(window, area, region))
-    return bool(operator is not None and getattr(operator, "_running", False))
+    key = _canvas_key(window, area, region)
+    operator = _ACTIVE_CANVASES.get(key)
+    return bool(
+        (operator is not None and getattr(operator, "_running", False))
+        or key in _SUSPENDED_CANVASES
+    )
 
 
 def shutdown_all_canvases() -> None:
@@ -76,6 +256,8 @@ def shutdown_all_canvases() -> None:
         except (AttributeError, ReferenceError, RuntimeError, ValueError):
             pass
     _ACTIVE_CANVASES.clear()
+    _SUSPENDED_CANVASES.clear()
+    _unregister_workspace_restore_timer()
 
 
 def notify_canvas_data_changed(scene) -> None:
@@ -119,6 +301,14 @@ def _selection_signature(view_layer) -> tuple[int, tuple[int, ...]]:
             )
         ),
     )
+
+
+def _double_click_seconds(context) -> float:
+    try:
+        milliseconds = int(context.preferences.inputs.mouse_double_click_time)
+    except (AttributeError, TypeError, ValueError):
+        milliseconds = 350
+    return min(1.0, max(0.1, milliseconds / 1000.0))
 
 
 def _draw_rect(shader, batch_for_shader, rect, color) -> None:
@@ -445,6 +635,54 @@ def _draw_canvas_snapshot(snapshot, scene) -> None:
             ),
             enabled=snapshot.merge_enabled,
         )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["ASSIGN"],
+            "Assign",
+            enabled=snapshot.assign_enabled,
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["LOCK"],
+            "Lock",
+            enabled=snapshot.lock_enabled,
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["UNLOCK"],
+            "Unlock",
+            enabled=snapshot.unlock_enabled,
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["FREE"],
+            "Free",
+            enabled=snapshot.free_enabled,
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["PACK"],
+            "Pack",
+            enabled=snapshot.pack_enabled,
+        )
+        _draw_button(
+            shader,
+            batch_for_shader,
+            blf,
+            buttons["REPACK"],
+            "Repack",
+            enabled=snapshot.repack_enabled,
+        )
         if selected is None:
             _draw_text(
                 blf,
@@ -529,13 +767,22 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
     _draw_handle = None
     _key = None
     _window = None
+    _screen = None
+    _screen_pointer = 0
     _area = None
     _region = None
+    _scene = None
+    _view_layer = None
     _scene_pointer = 0
     _snapshot = None
     _timer = None
     _window_manager = None
     _last_selection_signature = (0, ())
+    _suspended = False
+    _last_left_press_time = 0.0
+    _last_left_press_region_id = ""
+    _last_double_action_time = 0.0
+    _last_double_action_region_id = ""
 
     @classmethod
     def poll(cls, context):
@@ -563,37 +810,23 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         )
 
     def _owner_still_exists(self) -> bool:
-        try:
-            if self._window.screen is None:
-                return False
-            exact_area = next(
-                (
-                    area
-                    for area in self._window.screen.areas
-                    if _pointer(area) == self._key[1]
-                ),
-                None,
-            )
-            if exact_area is None or exact_area.type != "VIEW_3D":
-                return False
-            return any(
-                _pointer(region) == self._key[2] and region.type == "WINDOW"
-                for region in exact_area.regions
-            )
-        except (AttributeError, ReferenceError):
-            return False
+        return _owner_area_still_exists(
+            self._window_manager,
+            self._screen,
+            self._key,
+        )
 
     def _refresh_snapshot(self, context):
         controller = AtlasCanvasController(
-            context.scene,
-            get_editor_state(context.scene),
+            self._scene,
+            get_editor_state(self._scene),
         )
         self._snapshot = controller.snapshot(
             context.region.width,
             context.region.height,
-            active_object=self._window.view_layer.objects.active,
+            active_object=self._view_layer.objects.active,
             selected_objects=_selected_view_layer_objects(
-                self._window.view_layer
+                self._view_layer
             ),
         )
         return controller, self._snapshot
@@ -604,7 +837,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
             return
         try:
             _controller, snapshot = self._refresh_snapshot(context)
-            _draw_canvas_snapshot(snapshot, context.scene)
+            _draw_canvas_snapshot(snapshot, self._scene)
         except (RegionBridgeError, ValueError, ReferenceError):
             return
 
@@ -627,6 +860,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         if self._key is not None and _ACTIVE_CANVASES.get(self._key) is self:
             _ACTIVE_CANVASES.pop(self._key, None)
         self._running = False
+        self._suspended = False
         self._window_manager = None
         try:
             self._area.tag_redraw()
@@ -649,13 +883,21 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
 
         self._key = key
         self._window = context.window
+        self._screen = context.screen
+        self._screen_pointer = _pointer(context.screen)
         self._window_manager = context.window_manager
         self._area = context.area
         self._region = context.region
+        self._scene = context.scene
+        self._view_layer = context.view_layer
         self._scene_pointer = _pointer(context.scene)
         self._last_selection_signature = _selection_signature(
             context.view_layer
         )
+        self._last_left_press_time = 0.0
+        self._last_left_press_region_id = ""
+        self._last_double_action_time = 0.0
+        self._last_double_action_region_id = ""
         self._running = True
         try:
             self._draw_handle = bpy.types.SpaceView3D.draw_handler_add(
@@ -682,24 +924,40 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
             self._finish()
             self.report({"ERROR"}, "Could not start Atlas Editor input handling.")
             return {"CANCELLED"}
+        _ensure_workspace_restore_timer()
         context.area.tag_redraw()
         return {"RUNNING_MODAL"}
 
+    def _run_project_action(self, controller, action: str):
+        success, message = run_scene_pack(self._scene)
+        if success and action == "REPACK":
+            message = message.replace("Packed ", "Repacked ", 1)
+        return controller.apply_project_action_result(success, message)
+
     def modal(self, context, event):
-        if (
-            not self._running
-            or _pointer(context.window) != self._key[0]
-            or _pointer(self._window.scene) != self._scene_pointer
-            or not self._owner_still_exists()
-        ):
+        if not self._running or not self._owner_still_exists():
             self._finish()
             return {"CANCELLED"}
 
-        selection_signature = _selection_signature(self._window.view_layer)
+        if _pointer(context.window) != self._key[0]:
+            return {"PASS_THROUGH"}
+
+        owner_screen_is_active = (
+            _pointer(self._window.screen) == self._screen_pointer
+        )
+        if not owner_screen_is_active:
+            _suspend_canvas(self)
+            return {"CANCELLED"}
+
+        if _pointer(self._window.scene) != self._scene_pointer:
+            self._finish()
+            return {"CANCELLED"}
+
+        selection_signature = _selection_signature(self._view_layer)
         if selection_signature != self._last_selection_signature:
             self._last_selection_signature = selection_signature
             self._snapshot = None
-            get_editor_state(self._window.scene).request_refresh()
+            get_editor_state(self._scene).request_refresh()
             try:
                 self._area.tag_redraw()
             except (AttributeError, ReferenceError):
@@ -720,8 +978,36 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         mouse_y = event.mouse_region_y
         inside = snapshot.layout.editor_rect.contains(mouse_x, mouse_y)
 
+        now = time.monotonic()
+        if event.type == "LEFTMOUSE" and event.value == "DOUBLE_CLICK" and inside:
+            region_id = snapshot.layout.region_at(mouse_x, mouse_y)
+            duplicate_fallback = bool(
+                region_id
+                and region_id == self._last_double_action_region_id
+                and now - self._last_double_action_time <= 0.1
+            )
+            if (
+                region_id
+                and not snapshot.layout.button_at(mouse_x, mouse_y)
+                and not duplicate_fallback
+            ):
+                controller.activate_from_layout(
+                    snapshot.layout,
+                    mouse_x,
+                    mouse_y,
+                    active_object=self._view_layer.objects.active,
+                    view_layer=self._view_layer,
+                )
+                self._last_double_action_time = now
+                self._last_double_action_region_id = region_id
+            self._last_left_press_time = 0.0
+            self._last_left_press_region_id = ""
+            context.area.tag_redraw()
+            return {"RUNNING_MODAL"}
+
         if event.type == "LEFTMOUSE" and event.value == "PRESS" and inside:
             action = snapshot.layout.button_at(mouse_x, mouse_y)
+            region_id = snapshot.layout.region_at(mouse_x, mouse_y)
             if action == "CLOSE":
                 self._finish()
                 return {"FINISHED"}
@@ -733,14 +1019,48 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
                 controller.split_selected()
             elif action == "MERGE":
                 controller.merge_selected_or_current()
+            elif action in {"ASSIGN", "LOCK", "UNLOCK", "FREE"}:
+                controller.perform_selected_allocation_action(
+                    action,
+                    active_object=self._view_layer.objects.active,
+                )
+            elif action in {"PACK", "REPACK"}:
+                self._run_project_action(controller, action)
+            elif (
+                region_id
+                and not bool(event.shift)
+                and region_id == self._last_left_press_region_id
+                and now - self._last_left_press_time
+                <= _double_click_seconds(context)
+            ):
+                controller.activate_from_layout(
+                    snapshot.layout,
+                    mouse_x,
+                    mouse_y,
+                    active_object=self._view_layer.objects.active,
+                    view_layer=self._view_layer,
+                )
+                self._last_double_action_time = now
+                self._last_double_action_region_id = region_id
+                self._last_left_press_time = 0.0
+                self._last_left_press_region_id = ""
             else:
                 controller.select_from_layout(
                     snapshot.layout,
                     mouse_x,
                     mouse_y,
-                    view_layer=self._window.view_layer,
+                    view_layer=self._view_layer,
                     extend=bool(event.shift),
                 )
+                if region_id and not bool(event.shift):
+                    self._last_left_press_time = now
+                    self._last_left_press_region_id = region_id
+                else:
+                    self._last_left_press_time = 0.0
+                    self._last_left_press_region_id = ""
+            if action:
+                self._last_left_press_time = 0.0
+                self._last_left_press_region_id = ""
             context.area.tag_redraw()
             return {"RUNNING_MODAL"}
 

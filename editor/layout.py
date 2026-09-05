@@ -13,7 +13,7 @@ VIEWPORT_MARGIN = 16.0
 PANEL_PADDING = 8.0
 HEADER_HEIGHT = 26.0
 BREADCRUMB_HEIGHT = 20.0
-INFO_HEIGHT = 132.0
+INFO_HEIGHT = 180.0
 BUTTON_HEIGHT = 20.0
 BUTTON_GAP = 6.0
 
@@ -196,6 +196,43 @@ def compute_editor_layout(
         navigation_width,
         BUTTON_HEIGHT,
     )
+    allocation_width = (canvas_size - 2.0 * BUTTON_GAP) / 3.0
+    assign_rect = ScreenRect(
+        info_rect.x,
+        split_rect.top + BUTTON_GAP,
+        allocation_width,
+        BUTTON_HEIGHT,
+    )
+    lock_rect = ScreenRect(
+        assign_rect.right + BUTTON_GAP,
+        assign_rect.y,
+        allocation_width,
+        BUTTON_HEIGHT,
+    )
+    unlock_rect = ScreenRect(
+        lock_rect.right + BUTTON_GAP,
+        assign_rect.y,
+        allocation_width,
+        BUTTON_HEIGHT,
+    )
+    free_rect = ScreenRect(
+        info_rect.x,
+        assign_rect.top + BUTTON_GAP,
+        allocation_width,
+        BUTTON_HEIGHT,
+    )
+    pack_rect = ScreenRect(
+        free_rect.right + BUTTON_GAP,
+        free_rect.y,
+        allocation_width,
+        BUTTON_HEIGHT,
+    )
+    repack_rect = ScreenRect(
+        pack_rect.right + BUTTON_GAP,
+        free_rect.y,
+        allocation_width,
+        BUTTON_HEIGHT,
+    )
 
     cells = []
     scale = canvas_size / float(view_size)
@@ -224,6 +261,12 @@ def compute_editor_layout(
             CanvasButtonLayout("ENTER", enter_rect),
             CanvasButtonLayout("SPLIT", split_rect),
             CanvasButtonLayout("MERGE", merge_rect),
+            CanvasButtonLayout("ASSIGN", assign_rect),
+            CanvasButtonLayout("LOCK", lock_rect),
+            CanvasButtonLayout("UNLOCK", unlock_rect),
+            CanvasButtonLayout("FREE", free_rect),
+            CanvasButtonLayout("PACK", pack_rect),
+            CanvasButtonLayout("REPACK", repack_rect),
         ),
         visible_cell_rects=tuple(cells),
     )
