@@ -1,12 +1,29 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.3.1 adds read-only source UV analysis to the accepted 0.3.0
-interactive Atlas Editor foundation.
+atlases. Version 0.3.2 generates a dedicated `AdaptiveAtlasUV` layer from the
+accepted 0.3.1 Source UV analysis and the authoritative Atlas allocation.
 
-No UV layer is created or transformed in this release. Material processing,
-image creation, baking, atlas material, and optimized mesh output also remain
-absent.
+Legacy Padding is ignored by UV placement. Material processing, image creation,
+baking, atlas material, and optimized mesh output remain absent.
+
+## 0.3.2 AdaptiveAtlasUV generation
+
+- **Generate AdaptiveAtlasUV** processes every participating allocated mesh as
+  one validated operation.
+- Each output is rebuilt from the object's explicit Source UV, never from a
+  previously transformed `AdaptiveAtlasUV` layer.
+- The complete source 0-1 tile maps directly into the complete canonical square
+  allocation. Occupied Source UV bounds remain diagnostic only, so small and
+  off-center layouts keep their exact proportional scale and position.
+- Coordinates outside 0-1 are rejected without clamping or modifying source
+  data; legacy Padding has zero effect on generated coordinates.
+- Existing source UV coordinates and Active/Render UV choices remain intact.
+- Invalid sources, missing allocations, edit-mode meshes, shared mesh data, or
+  write failures reject cleanly; multi-object writes restore prior target maps
+  when a later write fails.
+- `scripts/blender_acceptance_0_3_2.py` verifies the Blender-runtime data path
+  with temporary data-blocks and prints one remaining manual UV Editor check.
 
 ## 0.3.1 Source UV analysis
 
@@ -318,25 +335,21 @@ automatic packing controls location through Allocation Mode, never size.
 
 The canonical layout uses integer pixels with origin `(0, 0)` at the atlas
 bottom-left. `x` increases rightward and `y` upward. Allocations are square,
-power-of-two leaf regions. Pixel geometry is the source of truth; normalized UV
-coordinates are not stored or calculated.
+power-of-two leaf regions. Pixel geometry remains the source of truth;
+`AdaptiveAtlasUV` coordinates are derived from it.
 
 ## Install
 
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.3.1.zip`.
+4. Select `adaptive_atlas-0.3.2.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_3_0.py` first, then perform only its printed
-manual UI checks: editor drag/resize and persistence, theme/reset presentation,
-active/secondary highlights and Cell-aware breadcrumbs, scoped Pack/Pack All
-with MANUAL and locked objects, Mixed batch controls and confirmations,
-Atlas-local Undo/Redo plus separate Blender Undo safety, N-panel cleanup, and the existing editor lifecycle and
-viewport pass-through regressions.
+Run `scripts/blender_acceptance_0_3_2.py`, then perform its single printed UV
+Editor check.
 
 ## Automated tests
 
@@ -359,10 +372,14 @@ rules, and lock validity.
 - `properties.py`: persistent scene, hierarchy, and object RNA data.
 - `operators/__init__.py`: validated project-setting operators and registration.
 - `operators/allocation.py`: Blender-to-core transactional bridge.
+- `operators/uv.py`: validated project-level AdaptiveAtlasUV generation action.
 - `operators/canvas.py`: owning-context modal lifecycle and workspace
   detach/reattach, drawing, bidirectional selection, resolution-aware assignment,
   allocation/project actions, hierarchy navigation, Close handling, and
   viewport pass-through.
+- `core/uv.py`: Source UV inspection and non-mutating UV data access.
+- `core/uv_generation.py`: direct source-to-allocation mapping and transactional
+  target UV-layer writes.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
 - `editor/canvas.py`: pure selection synchronization, derived hierarchy labels,
@@ -384,8 +401,9 @@ rules, and lock validity.
   report a clear packing error.
 - V1 ownership is one object to one square leaf. Rectangular, disconnected,
   material-owned, and UV-island-owned allocations are not implemented.
-- Padding is stored only; UV/padding math is intentionally deferred.
+- Legacy Padding is retained only for compatibility and has no effect on UV
+  placement.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
-- No UVs, materials, images, textures, baking, atlas materials, or geometry are
-  created or modified.
+- Source UVs, materials, images, textures, atlas materials, and geometry remain
+  untouched; this milestone creates or updates only `AdaptiveAtlasUV`.

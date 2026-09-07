@@ -153,6 +153,11 @@ def _find_layer(mesh, name: str):
     return None
 
 
+def find_uv_layer(mesh, name: str):
+    """Return a UV layer by exact name without changing collection state."""
+    return _find_layer(mesh, name)
+
+
 def _coordinate(item) -> tuple[float, float]:
     value = getattr(item, "vector", None)
     if value is None:
@@ -167,6 +172,11 @@ def _layer_coordinates(layer) -> tuple[tuple[float, float], ...]:
     if values is None:
         values = getattr(layer, "data", ())
     return tuple(_coordinate(item) for item in values)
+
+
+def uv_layer_coordinates(layer) -> tuple[tuple[float, float], ...]:
+    """Return a stable coordinate snapshot for one UV layer."""
+    return _layer_coordinates(layer)
 
 
 def compute_uv_bounds(

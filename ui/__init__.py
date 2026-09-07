@@ -229,6 +229,18 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             depress=canvas_is_open(context.window, context.area),
         )
 
+        uv_row = layout.row()
+        uv_row.enabled = bool(project.region_state_json) and any(
+            getattr(item, "type", None) == "MESH"
+            and hasattr(item, "adaptive_atlas")
+            and item.adaptive_atlas.enabled
+            for item in context.scene.objects
+        )
+        uv_row.operator(
+            "adaptive_atlas.generate_uvs",
+            text="Generate AdaptiveAtlasUV",
+        )
+
         selected_meshes = tuple(
             obj
             for obj in getattr(context, "selected_objects", ())

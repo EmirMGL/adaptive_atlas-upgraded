@@ -101,7 +101,9 @@ class ADAPTIVEATLAS_PG_project(bpy.types.PropertyGroup):
 
     padding_pixels: IntProperty(
         name="Padding",
-        description="Reserved padding in pixels inside each future allocation",
+        description=(
+            "Legacy compatibility value; ignored by AdaptiveAtlasUV placement"
+        ),
         default=DEFAULT_PADDING_PIXELS,
         min=0,
     )

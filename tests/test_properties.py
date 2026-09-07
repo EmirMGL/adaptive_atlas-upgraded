@@ -198,6 +198,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.operators.allocation",
             "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators.canvas",
+            "adaptive_atlas.operators.uv",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -214,6 +215,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.operators.allocation",
             "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators.canvas",
+            "adaptive_atlas.operators.uv",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -1162,7 +1164,7 @@ class PropertyModelTests(unittest.TestCase):
             else:
                 bpy.context = previous_context
 
-    def test_blender_acceptance_0_3_1_helper_passes_automated_checks(self):
+    def test_blender_acceptance_0_3_2_helper_passes_automated_checks(self):
         self.extension.register()
         scene = _Scene()
         obj = _Object("Acceptance Owner")
@@ -1280,29 +1282,14 @@ class PropertyModelTests(unittest.TestCase):
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_3_1.py"
+            / "blender_acceptance_0_3_2.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "adaptive_atlas_acceptance_0_3_1",
+            "adaptive_atlas_acceptance_0_3_2",
             helper_path,
         )
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
-
-        allocation_type = bpy.types.ADAPTIVEATLAS_PG_object_allocation
-        del bpy.types.ADAPTIVEATLAS_PG_object_allocation
-        try:
-            self.assertTrue(helper.source_uv_property_is_registered())
-        finally:
-            bpy.types.ADAPTIVEATLAS_PG_object_allocation = allocation_type
-
-        allocation_pointer = bpy.types.Object.bl_rna.properties["adaptive_atlas"]
-        allocation_rna = allocation_pointer.fixed_type
-        allocation_pointer.fixed_type = SimpleNamespace(properties={})
-        try:
-            self.assertFalse(helper.source_uv_property_is_registered())
-        finally:
-            allocation_pointer.fixed_type = allocation_rna
 
         helper.main()
         self.assertEqual(0, helper.FAILED)
