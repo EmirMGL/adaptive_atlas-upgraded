@@ -1,14 +1,23 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.9 completes the first Atlas Editor milestone with
-persistent resizable geometry and theme preferences, scoped Pack/Pack All,
-batch editing, Atlas-local transactional Undo/Redo, a bounded Message Center,
-statistics, and allocator preflight validation.
+atlases. Version 0.3.0 is Checkpoint A: the accepted 0.2.9 interactive Atlas
+Editor, allocator, persistence, batch workflow, history, statistics, and
+preflight behavior are preserved without beginning UV work.
 
 No UV processing,
 material processing, image creation, baking, atlas material, or optimized mesh
 output is included in this release.
+
+## 0.3.0 Checkpoint A
+
+- The complete interactive Atlas Editor checkpoint has been regression-tested
+  against the accepted 0.2.9 behavior.
+- Persistent project schema remains version 3 and serialized allocator state
+  remains region-state version 1; this software-version checkpoint requires no
+  project migration.
+- `scripts/blender_acceptance_0_3_0.py` verifies the Python-checkable Blender
+  runtime contract and prints the remaining live UI checklist.
 
 ## 0.2.9 editor usability, batch workflows, and preflight
 
@@ -44,8 +53,8 @@ output is included in this release.
   numeric requested-resolution semantics and migrates compatible legacy data
   transactionally. The serialized allocator
   hierarchy remains region-state version 1.
-- `scripts/blender_acceptance_0_2_9.py` verifies the Blender/runtime contract
-  before printing the separate short manual UI checklist.
+- These 0.2.9 regression checks are carried forward by
+  `scripts/blender_acceptance_0_3_0.py` for Checkpoint A.
 
 ## 0.2.8 manual assignment and editor actions
 
@@ -299,12 +308,12 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.9.zip`.
+4. Select `adaptive_atlas-0.3.0.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_2_9.py` first, then perform only its printed
+Run `scripts/blender_acceptance_0_3_0.py` first, then perform only its printed
 manual UI checks: editor drag/resize and persistence, theme/reset presentation,
 active/secondary highlights and Cell-aware breadcrumbs, scoped Pack/Pack All
 with MANUAL and locked objects, Mixed batch controls and confirmations,

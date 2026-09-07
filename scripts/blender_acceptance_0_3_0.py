@@ -1,4 +1,4 @@
-"""Self-contained Blender acceptance helper for Adaptive Atlas 0.2.9.
+"""Self-contained Blender acceptance helper for Adaptive Atlas 0.3.0.
 
 Run from Blender's Text Editor with Adaptive Atlas enabled. This script does
 not open, click, resize, move, or otherwise control Blender UI. It exercises
@@ -119,16 +119,27 @@ def main():
         operator_registry = importlib.import_module(f"{package_name}.operators")
         properties = importlib.import_module(f"{package_name}.properties")
         preferences = importlib.import_module(f"{package_name}.preferences")
+        future_modules = tuple(
+            importlib.import_module(f"{package_name}.core.{name}")
+            for name in ("uv", "materials", "images", "baking")
+        )
         manifest = tomllib.loads(
             Path(package.__file__).with_name("blender_manifest.toml").read_text(encoding="utf-8")
         )
     except Exception as error:
-        check("Adaptive Atlas 0.2.9 modules load", False, str(error))
+        check("Adaptive Atlas 0.3.0 modules load", False, str(error))
         print(f"[SUMMARY] {PASSED} passed, {FAILED} failed")
         return
 
-    check("Adaptive Atlas 0.2.9 modules load", True)
-    check("Extension version is 0.2.9", manifest.get("version") == "0.2.9")
+    check("Adaptive Atlas 0.3.0 modules load", True)
+    check("Extension version is 0.3.0", manifest.get("version") == "0.3.0")
+    check(
+        "UV, material, image, and baking milestones remain absent",
+        all(
+            not any(name for name in vars(module) if not name.startswith("__"))
+            for module in future_modules
+        ),
+    )
     check(
         "Project-data schema is separate and current",
         properties.PROJECT_DATA_SCHEMA_VERSION == 3
@@ -264,7 +275,7 @@ def main():
         "LOCK", "UNLOCK", "FREE", "PACK", "PACK_ALL", "INCLUDE_MANUAL", "VALIDATE",
         "UNDO_ATLAS", "REDO_ATLAS", "MESSAGE_TOGGLE",
     }
-    check("0.2.9 editor controls use canonical layout records", actions == expected_actions)
+    check("Checkpoint A editor controls use canonical layout records", actions == expected_actions)
     check(
         "Resized editor retains square canvas and exact hitboxes",
         layout.canvas_rect.width == layout.canvas_rect.height
