@@ -8,6 +8,7 @@ from ..core.constants import (
     available_minimum_cell_sizes,
     available_requested_resolutions,
 )
+from ..core.uv import analyze_source_uv
 from ..editor import clear_editor_states
 from ..operators.canvas import canvas_is_open
 
@@ -36,6 +37,75 @@ def _selected_mesh_summary(selected_meshes) -> str:
     if len(meshes) == 1:
         return f"Selected Mesh: {meshes[0].name}"
     return f"Selected Meshes: {len(meshes)}"
+
+
+def _format_uv_number(value) -> str:
+    return "--" if value is None else f"{value:.6g}"
+
+
+def _draw_source_uv_analysis(layout, obj) -> None:
+    """Draw live read-only analysis for the active participating mesh."""
+    allocation = obj.adaptive_atlas
+    analysis = analyze_source_uv(obj)
+    box = layout.box()
+    box.label(text="Source UV Analysis")
+    box.prop_search(
+        allocation,
+        "source_uv_layer",
+        obj.data,
+        "uv_layers",
+        text="Source UV",
+    )
+
+    box.label(text=f"Available Layers: {len(analysis.available_layers)}")
+    for layer_name in analysis.available_layers:
+        markers = []
+        if layer_name == analysis.source_layer:
+            markers.append("Source")
+        if layer_name == analysis.active_layer:
+            markers.append("Active")
+        if layer_name == analysis.render_layer:
+            markers.append("Render")
+        suffix = f" ({', '.join(markers)})" if markers else ""
+        box.label(text=f"{layer_name}{suffix}")
+
+    box.label(text=f"Active UV: {analysis.active_layer or '--'}")
+    if analysis.bounds is not None:
+        box.label(
+            text=(
+                "Bounds: "
+                f"({_format_uv_number(analysis.bounds.min_u)}, "
+                f"{_format_uv_number(analysis.bounds.min_v)}) to "
+                f"({_format_uv_number(analysis.bounds.max_u)}, "
+                f"{_format_uv_number(analysis.bounds.max_v)})"
+            )
+        )
+        box.label(
+            text=(
+                f"Size: {_format_uv_number(analysis.width)} x "
+                f"{_format_uv_number(analysis.height)}"
+            )
+        )
+        box.label(text=f"Aspect: {_format_uv_number(analysis.aspect_ratio)}")
+    else:
+        box.label(text="Bounds: --")
+    box.label(
+        text=(
+            f"Outside 0-1: {analysis.outside_01_count}  |  "
+            f"Islands: {analysis.island_count if analysis.island_count is not None else '--'}"
+        )
+    )
+    box.label(
+        text=(
+            f"Degenerate UV Polygons: {analysis.degenerate_polygon_count}"
+        )
+    )
+    if not analysis.issues:
+        box.label(text="Source UV is usable for analysis", icon="CHECKMARK")
+    else:
+        for issue in analysis.issues:
+            icon = "ERROR" if issue.severity == "ERROR" else "INFO"
+            box.label(text=issue.message, icon=icon)
 
 
 class ADAPTIVEATLAS_MT_atlas_size(bpy.types.Menu):
@@ -299,6 +369,14 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
                 box.label(text=f"Region: {allocation.assigned_region_id}")
         else:
             box.label(text="Assigned: none")
+
+        if (
+            obj is not None
+            and obj.type == "MESH"
+            and obj.adaptive_atlas.enabled
+        ):
+            layout.separator()
+            _draw_source_uv_analysis(layout, obj)
 
         layout.separator()
         layout.label(text="Spatial actions are in Atlas Editor", icon="INFO")

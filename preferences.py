@@ -1,7 +1,13 @@
 """Adaptive Atlas personal editor preferences (never .blend project data)."""
 
 import bpy
-from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, StringProperty
+from bpy.props import (
+    BoolProperty,
+    EnumProperty,
+    FloatProperty,
+    FloatVectorProperty,
+    StringProperty,
+)
 
 from . import __package__ as base_package
 
@@ -47,6 +53,15 @@ class ADAPTIVEATLAS_AP_preferences(bpy.types.AddonPreferences):
     compact_width: FloatProperty(default=0.0, min=1.0, options={"HIDDEN"})
     compact_height: FloatProperty(default=0.0, min=1.0, options={"HIDDEN"})
     editor_expanded: BoolProperty(name="Reopen Expanded", default=False)
+    message_panel_side: EnumProperty(
+        name="Messages Side",
+        description="Side of the Atlas Editor used by the expanded Messages panel",
+        items=(
+            ("LEFT", "Left", "Attach Messages to the left side"),
+            ("RIGHT", "Right", "Attach Messages to the right side"),
+        ),
+        default="RIGHT",
+    )
 
     confirm_batch_resolution_changes: BoolProperty(
         name="Confirm Batch Resolution Changes",
@@ -99,6 +114,7 @@ class ADAPTIVEATLAS_AP_preferences(bpy.types.AddonPreferences):
         layout = self.layout
         layout.label(text="Atlas Editor")
         layout.prop(self, "editor_expanded")
+        layout.prop(self, "message_panel_side")
         layout.prop(self, "confirm_batch_resolution_changes")
         layout.prop(self, "confirm_removing_objects")
         colors = layout.box()

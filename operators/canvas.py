@@ -1509,12 +1509,18 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         active_object = view_layer.objects.active
         if not any(obj is active_object for obj in selected_objects):
             active_object = None
+        preferences = get_addon_preferences(context)
         self._snapshot = controller.snapshot(
             context.region.width,
             context.region.height,
             active_object=active_object,
             selected_objects=selected_objects,
             geometry=_preferred_geometry(context),
+            message_panel_side=getattr(
+                preferences,
+                "message_panel_side",
+                "RIGHT",
+            ),
         )
         return controller, self._snapshot
 

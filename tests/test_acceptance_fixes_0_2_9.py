@@ -18,7 +18,7 @@ from adaptive_atlas.editor.history import (
     redo_atlas,
     undo_atlas,
 )
-from adaptive_atlas.editor.layout import compute_editor_layout
+from adaptive_atlas.editor.layout import EditorGeometry, compute_editor_layout
 from adaptive_atlas.editor.messages import MessageSeverity, build_message_center
 from adaptive_atlas.editor.analysis import ValidationIssue
 from adaptive_atlas.editor.state import EditorState
@@ -202,6 +202,10 @@ class MessageCenterTests(unittest.TestCase):
         )
         self.assertIsNone(compact.message_panel_rect)
         self.assertIsNotNone(expanded.message_panel_rect)
+        self.assertGreaterEqual(
+            expanded.message_panel_rect.x,
+            expanded.editor_rect.right,
+        )
         self.assertEqual(compact.editor_rect, expanded.editor_rect)
         self.assertEqual(compact.canvas_rect, expanded.canvas_rect)
         self.assertEqual(compact.info_rect, expanded.info_rect)
@@ -219,6 +223,30 @@ class MessageCenterTests(unittest.TestCase):
                 )
             ),
         )
+
+        centered = EditorGeometry(440.0, 16.0, 220.0, 700.0)
+        left = compute_editor_layout(
+            1200,
+            800,
+            512,
+            regions,
+            geometry=centered,
+            message_panel_expanded=True,
+            message_panel_side="LEFT",
+        )
+        right = compute_editor_layout(
+            1200,
+            800,
+            512,
+            regions,
+            geometry=centered,
+            message_panel_expanded=True,
+            message_panel_side="RIGHT",
+        )
+        self.assertLessEqual(left.message_panel_rect.right, left.editor_rect.x)
+        self.assertGreaterEqual(right.message_panel_rect.x, right.editor_rect.right)
+        self.assertEqual(left.editor_rect, right.editor_rect)
+        self.assertEqual(left.canvas_rect, right.canvas_rect)
 
     def test_controller_toggle_closes_automatically_when_messages_resolve(self):
         scene = _scene()

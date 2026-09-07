@@ -17,10 +17,11 @@ from .core.constants import (
     DEFAULT_MINIMUM_REGION_SIZE,
     DEFAULT_PADDING_PIXELS,
 )
+from .core.uv import preferred_source_uv_layer_name
 from .utils.property_sync import lock_update_is_suppressed
 
 
-PROJECT_DATA_SCHEMA_VERSION = 3
+PROJECT_DATA_SCHEMA_VERSION = 4
 
 
 def _persistent_handler(function):
@@ -31,6 +32,11 @@ def _persistent_handler(function):
 def _ensure_identifier_when_enabled(allocation, _context) -> None:
     if allocation.enabled and not allocation.allocation_id:
         allocation.allocation_id = uuid.uuid4().hex
+    if allocation.enabled and not getattr(allocation, "source_uv_layer", ""):
+        owner = getattr(allocation, "id_data", None)
+        mesh = getattr(owner, "data", None)
+        if mesh is not None:
+            allocation.source_uv_layer = preferred_source_uv_layer_name(mesh)
 
 
 def _synchronize_lock_when_changed(allocation, context) -> None:
@@ -141,7 +147,7 @@ class ADAPTIVEATLAS_PG_project(bpy.types.PropertyGroup):
 
     project_data_schema_version: IntProperty(
         name="Adaptive Atlas Project Schema",
-        default=1,
+        default=PROJECT_DATA_SCHEMA_VERSION,
         min=1,
         options={"HIDDEN"},
     )
@@ -188,6 +194,15 @@ class ADAPTIVEATLAS_PG_object_allocation(bpy.types.PropertyGroup):
         description="Explicit requested square allocation size in pixels",
         default=DEFAULT_CELL_SIZE,
         min=1,
+    )
+
+    source_uv_layer: StringProperty(
+        name="Source UV",
+        description=(
+            "Explicit existing UV layer used as the source for analysis and "
+            "future AdaptiveAtlasUV regeneration"
+        ),
+        default="",
     )
 
     allocation_mode: EnumProperty(
@@ -283,7 +298,7 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
         )
         project.project_data_schema_error = message
         return False, message
-    if version not in {1, 2}:
+    if version not in {1, 2, 3}:
         message = f"Project schema {version} cannot be migrated safely."
         project.project_data_schema_error = message
         return False, message
@@ -300,19 +315,23 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
         project.project_data_schema_error = message
         return False, message
 
-    allocations = tuple(
-        obj.adaptive_atlas
+    objects_and_allocations = tuple(
+        (obj, obj.adaptive_atlas)
         for obj in getattr(scene, "objects", ())
         if getattr(obj, "type", None) == "MESH"
         and hasattr(obj, "adaptive_atlas")
     )
+    allocations = tuple(data for _obj, data in objects_and_allocations)
     modes_before = tuple(str(data.allocation_mode) for data in allocations)
     resolutions_before = tuple(int(data.requested_resolution) for data in allocations)
+    source_layers_before = tuple(
+        str(getattr(data, "source_uv_layer", "")) for data in allocations
+    )
     schema_before = version
     error_before = str(getattr(project, "project_data_schema_error", ""))
     try:
         fallback = _legacy_resolution_fallback(project)
-        for data in allocations:
+        for obj, data in objects_and_allocations:
             if version == 1:
                 # 0.2.8 moved both old values during ordinary packing. Mapping
                 # both to AUTO preserves that behavior instead of newly pinning.
@@ -328,19 +347,25 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
                     data.requested_resolution = int(data.assigned_width)
                 else:
                     data.requested_resolution = fallback
+            if data.enabled and not getattr(data, "source_uv_layer", ""):
+                mesh = getattr(obj, "data", None)
+                if mesh is not None:
+                    data.source_uv_layer = preferred_source_uv_layer_name(mesh)
         project.project_data_schema_version = PROJECT_DATA_SCHEMA_VERSION
         project.project_data_schema_error = ""
         after_report = validate_atlas_project(scene)
         if not after_report.valid:
             raise ValueError(after_report.issues[0].message)
     except Exception as error:
-        for data, mode, resolution in zip(
+        for data, mode, resolution, source_layer in zip(
             allocations,
             modes_before,
             resolutions_before,
+            source_layers_before,
         ):
             data.allocation_mode = mode
             data.requested_resolution = resolution
+            data.source_uv_layer = source_layer
         project.project_data_schema_version = schema_before
         project.project_data_schema_error = error_before
         message = f"Schema migration rejected: {error}"

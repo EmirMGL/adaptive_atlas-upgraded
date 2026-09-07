@@ -147,7 +147,7 @@ def default_editor_geometry(
     )
     return clamp_editor_geometry(
         EditorGeometry(
-            viewport_width - VIEWPORT_MARGIN - width,
+            VIEWPORT_MARGIN,
             VIEWPORT_MARGIN,
             width,
             height,
@@ -222,8 +222,9 @@ def compute_editor_layout(
     view_size: int | None = None,
     geometry: EditorGeometry | None = None,
     message_panel_expanded: bool = False,
+    message_panel_side: str = "RIGHT",
 ) -> EditorLayout:
-    """Return bottom-right editor geometry and exact pixel-to-screen cells."""
+    """Return compact editor geometry and exact pixel-to-screen cells."""
     if viewport_width <= 0 or viewport_height <= 0:
         raise ValueError("Viewport dimensions must be positive.")
     if atlas_size <= 0:
@@ -450,23 +451,48 @@ def compute_editor_layout(
     panel_buttons = []
     interaction_rect = editor_rect
     if message_panel_expanded:
-        available_left = max(
-            1.0,
-            editor_rect.x - VIEWPORT_MARGIN - MESSAGE_PANEL_GAP,
-        )
-        panel_width = min(MESSAGE_PANEL_WIDTH, available_left)
-        message_panel_rect = ScreenRect(
-            editor_rect.x - MESSAGE_PANEL_GAP - panel_width,
-            editor_rect.y,
-            panel_width,
-            editor_rect.height,
-        )
-        interaction_rect = ScreenRect(
-            message_panel_rect.x,
-            editor_rect.y,
-            editor_rect.right - message_panel_rect.x,
-            editor_rect.height,
-        )
+        panel_side = str(message_panel_side).upper()
+        if panel_side not in {"LEFT", "RIGHT"}:
+            panel_side = "RIGHT"
+        if panel_side == "LEFT":
+            available = max(
+                1.0,
+                editor_rect.x - VIEWPORT_MARGIN - MESSAGE_PANEL_GAP,
+            )
+            panel_width = min(MESSAGE_PANEL_WIDTH, available)
+            message_panel_rect = ScreenRect(
+                editor_rect.x - MESSAGE_PANEL_GAP - panel_width,
+                editor_rect.y,
+                panel_width,
+                editor_rect.height,
+            )
+            interaction_rect = ScreenRect(
+                message_panel_rect.x,
+                editor_rect.y,
+                editor_rect.right - message_panel_rect.x,
+                editor_rect.height,
+            )
+        else:
+            available = max(
+                1.0,
+                viewport_width
+                - VIEWPORT_MARGIN
+                - editor_rect.right
+                - MESSAGE_PANEL_GAP,
+            )
+            panel_width = min(MESSAGE_PANEL_WIDTH, available)
+            message_panel_rect = ScreenRect(
+                editor_rect.right + MESSAGE_PANEL_GAP,
+                editor_rect.y,
+                panel_width,
+                editor_rect.height,
+            )
+            interaction_rect = ScreenRect(
+                editor_rect.x,
+                editor_rect.y,
+                message_panel_rect.right - editor_rect.x,
+                editor_rect.height,
+            )
         panel_button_width = min(64.0, max(1.0, (panel_width - 18.0) / 3.0))
         message_close_rect = ScreenRect(
             message_panel_rect.right - panel_button_width - PANEL_PADDING,

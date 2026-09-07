@@ -1,13 +1,31 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.3.0 is Checkpoint A: the accepted 0.2.9 interactive Atlas
-Editor, allocator, persistence, batch workflow, history, statistics, and
-preflight behavior are preserved without beginning UV work.
+atlases. Version 0.3.1 adds read-only source UV analysis to the accepted 0.3.0
+interactive Atlas Editor foundation.
 
-No UV processing,
-material processing, image creation, baking, atlas material, or optimized mesh
-output is included in this release.
+No UV layer is created or transformed in this release. Material processing,
+image creation, baking, atlas material, and optimized mesh output also remain
+absent.
+
+## 0.3.1 Source UV analysis
+
+- Every participating mesh has a persistent explicit Source UV layer name.
+  Existing schema-3 projects migrate to schema 4 using the sole UV layer, or
+  the active UV when several exist, with the first layer as a deterministic
+  fallback. This never changes active/render UV state or coordinates.
+- The N-panel reports available/source/active/render layers, UV bounds,
+  width/height, aspect ratio, coordinates outside 0-1, topology-aware island
+  count, and missing/stale/degenerate UV diagnostics.
+- Analysis is read-only. A missing or renamed designated source is reported;
+  it never silently falls back and never assumes `AdaptiveAtlasUV` is source.
+- `scripts/blender_acceptance_0_3_1.py` verifies the Python-checkable Blender
+  contract and prints the remaining manual UI/upgrade checklist.
+- A fresh Atlas Editor position now starts at the bottom-left safe margin;
+  manually stored editor geometry remains authoritative on later opens.
+- The expandable Messages panel attaches to the right by default. **Messages
+  Side** in Adaptive Atlas preferences can attach it to the left instead,
+  without changing compact editor geometry while Messages is closed.
 
 ## 0.3.0 Checkpoint A
 
@@ -308,7 +326,7 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.3.0.zip`.
+4. Select `adaptive_atlas-0.3.1.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist

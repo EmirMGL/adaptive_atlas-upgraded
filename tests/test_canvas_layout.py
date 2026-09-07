@@ -622,13 +622,13 @@ class CanvasLayoutTests(unittest.TestCase):
         self.assertFalse(owner_a.selected)
         self.assertIsNone(view_layer.objects.active)
 
-    def test_default_layout_is_compact_bottom_right_and_square(self):
+    def test_default_layout_is_compact_bottom_left_and_square(self):
         allocator = HierarchicalAtlasAllocator(2048, 32, 256)
         controller = AtlasCanvasController(_scene(allocator), EditorState())
         layout = controller.snapshot(1600, 900).layout
 
         self.assertAlmostEqual(0.18, layout.editor_rect.width / 1600.0)
-        self.assertAlmostEqual(16.0, 1600.0 - layout.editor_rect.right)
+        self.assertAlmostEqual(16.0, layout.editor_rect.x)
         self.assertAlmostEqual(16.0, layout.editor_rect.y)
         self.assertEqual(layout.canvas_rect.width, layout.canvas_rect.height)
         self.assertLessEqual(layout.editor_rect.right, 1600.0)

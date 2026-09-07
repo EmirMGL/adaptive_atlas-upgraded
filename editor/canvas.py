@@ -392,6 +392,7 @@ class AtlasCanvasController:
         active_object=None,
         selected_objects=None,
         geometry: EditorGeometry | None = None,
+        message_panel_side: str = "RIGHT",
     ) -> CanvasSnapshot:
         view_region = self._current_view_region()
         visible_regions = self.bridge.get_visible_regions(
@@ -480,6 +481,7 @@ class AtlasCanvasController:
             message_panel_expanded=bool(
                 message_center.expanded and message_center.entries
             ),
+            message_panel_side=message_panel_side,
         )
         return CanvasSnapshot(
             layout=layout,

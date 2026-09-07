@@ -65,14 +65,33 @@ class _AddonPreferences:
     pass
 
 
-class _Scene:
+class _RNAOwnerMeta(type):
+    def __setattr__(class_type, name, value):
+        super().__setattr__(name, value)
+        if isinstance(value, _FakeProperty) and value.pointer_type is not None:
+            class_type.bl_rna.properties[name] = SimpleNamespace(
+                identifier=name,
+                fixed_type=value.pointer_type.bl_rna,
+            )
+
+    def __delattr__(class_type, name):
+        class_type.bl_rna.properties.pop(name, None)
+        super().__delattr__(name)
+
+
+class _Scene(metaclass=_RNAOwnerMeta):
+    bl_rna = SimpleNamespace(properties={})
+
     pass
 
 
-class _Object:
+class _Object(metaclass=_RNAOwnerMeta):
+    bl_rna = SimpleNamespace(properties={})
+
     def __init__(self, name="Object", object_type="MESH"):
         self.name = name
         self.type = object_type
+        self.data = SimpleNamespace(uv_layers=[])
         self.selected = False
 
     def select_get(self, *, view_layer=None):
@@ -114,9 +133,12 @@ class PropertyModelTests(unittest.TestCase):
         def register_class(class_type):
             if class_type in cls.registered:
                 raise AssertionError(f"Duplicate registration: {class_type.__name__}")
+            rna_properties = {}
             for name, value in getattr(class_type, "__annotations__", {}).items():
                 if isinstance(value, _FakeProperty):
                     setattr(class_type, name, value)
+                    rna_properties[name] = SimpleNamespace(identifier=name)
+            class_type.bl_rna = SimpleNamespace(properties=rna_properties)
             cls.registered.append(class_type)
             setattr(bpy.types, class_type.__name__, class_type)
 
@@ -329,6 +351,7 @@ class PropertyModelTests(unittest.TestCase):
         preferences_module = importlib.import_module("adaptive_atlas.preferences")
         preferences = preferences_module.ADAPTIVEATLAS_AP_preferences()
         self.assertFalse(preferences.editor_geometry_initialized)
+        self.assertEqual("RIGHT", preferences.message_panel_side)
         self.assertTrue(preferences.confirm_batch_resolution_changes)
         self.assertTrue(preferences.confirm_removing_objects)
         preferences.free_color = (1.0, 0.0, 0.0, 1.0)
@@ -1139,7 +1162,7 @@ class PropertyModelTests(unittest.TestCase):
             else:
                 bpy.context = previous_context
 
-    def test_blender_acceptance_0_3_0_helper_passes_automated_checks(self):
+    def test_blender_acceptance_0_3_1_helper_passes_automated_checks(self):
         self.extension.register()
         scene = _Scene()
         obj = _Object("Acceptance Owner")
@@ -1162,26 +1185,134 @@ class PropertyModelTests(unittest.TestCase):
         layer_objects = _LayerObjects((obj,))
         layer_objects.active = obj
         obj.selected = True
+        acceptance_preferences_module = importlib.import_module(
+            "adaptive_atlas.preferences"
+        )
+        acceptance_preferences = (
+            acceptance_preferences_module.ADAPTIVEATLAS_AP_preferences()
+        )
         sys.modules["bpy"].context = SimpleNamespace(
             scene=scene,
             view_layer=SimpleNamespace(objects=layer_objects),
+            preferences=SimpleNamespace(
+                addons={
+                    acceptance_preferences_module.base_package: SimpleNamespace(
+                        preferences=acceptance_preferences
+                    )
+                }
+            ),
+        )
+
+        class UVLayers(list):
+            def __init__(self, mesh):
+                super().__init__()
+                self.mesh = mesh
+                self.active_index = 0
+                self.active_render_index = 0
+
+            @property
+            def active(self):
+                return self[self.active_index] if self else None
+
+            @property
+            def active_render(self):
+                return self[self.active_render_index] if self else None
+
+            def new(self, *, name, do_init=False):
+                del do_init
+                layer = SimpleNamespace(
+                    name=name,
+                    active_render=False,
+                    uv=[
+                        SimpleNamespace(vector=(0.0, 0.0))
+                        for _loop in self.mesh.loops
+                    ],
+                )
+                self.append(layer)
+                return layer
+
+            def get(self, name):
+                return next((layer for layer in self if layer.name == name), None)
+
+        class FakeMesh:
+            def __init__(self, name):
+                self.name = name
+                self.loops = []
+                self.polygons = []
+                self.uv_layers = UVLayers(self)
+
+            def from_pydata(self, _vertices, _edges, faces):
+                self.loops = []
+                self.polygons = []
+                for face in faces:
+                    loop_indices = []
+                    for vertex_index in face:
+                        loop_indices.append(len(self.loops))
+                        self.loops.append(SimpleNamespace(vertex_index=vertex_index))
+                    self.polygons.append(SimpleNamespace(loop_indices=tuple(loop_indices)))
+
+        class DataCollection(list):
+            def __init__(self, factory):
+                super().__init__()
+                self.factory = factory
+
+            def new(self, name, data=None):
+                value = self.factory(name, data)
+                self.append(value)
+                return value
+
+            def remove(self, value, **_kwargs):
+                super().remove(value)
+
+            def __contains__(self, value):
+                if isinstance(value, str):
+                    return any(item.name == value for item in self)
+                return super().__contains__(value)
+
+        bpy = sys.modules["bpy"]
+        bpy.data = SimpleNamespace(
+            meshes=DataCollection(lambda name, _data=None: FakeMesh(name)),
+            objects=DataCollection(
+                lambda name, data=None: self._acceptance_object(name, data)
+            ),
         )
 
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_3_0.py"
+            / "blender_acceptance_0_3_1.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "adaptive_atlas_acceptance_0_3_0",
+            "adaptive_atlas_acceptance_0_3_1",
             helper_path,
         )
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
 
+        allocation_type = bpy.types.ADAPTIVEATLAS_PG_object_allocation
+        del bpy.types.ADAPTIVEATLAS_PG_object_allocation
+        try:
+            self.assertTrue(helper.source_uv_property_is_registered())
+        finally:
+            bpy.types.ADAPTIVEATLAS_PG_object_allocation = allocation_type
+
+        allocation_pointer = bpy.types.Object.bl_rna.properties["adaptive_atlas"]
+        allocation_rna = allocation_pointer.fixed_type
+        allocation_pointer.fixed_type = SimpleNamespace(properties={})
+        try:
+            self.assertFalse(helper.source_uv_property_is_registered())
+        finally:
+            allocation_pointer.fixed_type = allocation_rna
+
         helper.main()
         self.assertEqual(0, helper.FAILED)
         self.assertGreater(helper.PASSED, 0)
+
+    @staticmethod
+    def _acceptance_object(name, data):
+        obj = _Object(name)
+        obj.data = data
+        return obj
 
     def test_objects_hold_independent_allocation_data(self):
         self.extension.register()
@@ -1222,6 +1353,27 @@ class PropertyModelTests(unittest.TestCase):
             object_b.adaptive_atlas.allocation_id,
         )
 
+    def test_enabling_participation_chooses_active_source_uv_deterministically(self):
+        self.extension.register()
+        obj = _Object("Source Owner")
+
+        class Layers(list):
+            active = None
+            active_render = None
+
+        first = SimpleNamespace(name="First", active_render=True)
+        active = SimpleNamespace(name="Active", active_render=False)
+        layers = Layers((first, active))
+        layers.active = active
+        layers.active_render = first
+        obj.data = SimpleNamespace(uv_layers=layers)
+
+        obj.adaptive_atlas.enabled = True
+
+        self.assertEqual("Active", obj.adaptive_atlas.source_uv_layer)
+        self.assertIs(active, layers.active)
+        self.assertIs(first, layers.active_render)
+
     def test_requested_resolution_options_follow_project_limits(self):
         self.assertEqual(
             (64, 128, 256, 512),
@@ -1260,6 +1412,7 @@ class PropertyModelTests(unittest.TestCase):
         self.assertEqual(2048, scene.adaptive_atlas.atlas_size)
         self.assertEqual(256, scene.adaptive_atlas.default_cell_size)
         self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
+        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
 
         scene.adaptive_atlas.default_cell_size = 512
         self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
@@ -1308,7 +1461,7 @@ class PropertyModelTests(unittest.TestCase):
         success, _message = properties.migrate_project_schema(scene)
 
         self.assertTrue(success)
-        self.assertEqual(3, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
         self.assertEqual("AUTO", obj.adaptive_atlas.allocation_mode)
         self.assertEqual(
             before,
@@ -1358,7 +1511,7 @@ class PropertyModelTests(unittest.TestCase):
         success, message = properties.migrate_project_schema(scene)
 
         self.assertTrue(success, message)
-        self.assertEqual(3, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
         self.assertEqual(allocated.adaptive_atlas.assigned_width, allocated.adaptive_atlas.requested_resolution)
         self.assertEqual(scene.adaptive_atlas.default_cell_size, unallocated.adaptive_atlas.requested_resolution)
         self.assertEqual("MANUAL", allocated.adaptive_atlas.allocation_mode)
@@ -1372,6 +1525,50 @@ class PropertyModelTests(unittest.TestCase):
                 allocated.adaptive_atlas.locked,
             ),
         )
+
+    def test_schema_3_migration_designates_active_uv_without_changing_uv_data(self):
+        self.extension.register()
+        scene = _Scene()
+        obj = _Object("Schema 3 Owner")
+
+        class Layers(list):
+            active = None
+            active_render = None
+
+        edit_uv = SimpleNamespace(
+            name="EditUV",
+            active_render=False,
+            uv=[SimpleNamespace(vector=(0.0, 0.0))],
+        )
+        render_uv = SimpleNamespace(
+            name="RenderUV",
+            active_render=True,
+            uv=[SimpleNamespace(vector=(0.25, 0.75))],
+        )
+        layers = Layers((edit_uv, render_uv))
+        layers.active = edit_uv
+        layers.active_render = render_uv
+        obj.data = SimpleNamespace(uv_layers=layers)
+        scene.objects = [obj]
+        obj.adaptive_atlas.enabled = True
+        obj.adaptive_atlas.source_uv_layer = ""
+        scene.adaptive_atlas.project_data_schema_version = 3
+        before_uvs = tuple(
+            tuple(tuple(item.vector) for item in layer.uv) for layer in layers
+        )
+        properties = importlib.import_module("adaptive_atlas.properties")
+
+        success, message = properties.migrate_project_schema(scene)
+
+        self.assertTrue(success, message)
+        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual("EditUV", obj.adaptive_atlas.source_uv_layer)
+        self.assertEqual(
+            before_uvs,
+            tuple(tuple(tuple(item.vector) for item in layer.uv) for layer in layers),
+        )
+        self.assertIs(edit_uv, layers.active)
+        self.assertIs(render_uv, layers.active_render)
 
     def test_failed_schema_migration_leaves_original_project_data_intact(self):
         self.extension.register()
