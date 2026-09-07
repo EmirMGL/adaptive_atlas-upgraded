@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import textwrap
 
 from ..core.allocation_models import NodeState, RegionStatus
 from .bridge import (
@@ -12,7 +13,9 @@ from .bridge import (
     BridgeActionResult,
     RegionRecord,
 )
-from .layout import EditorLayout, compute_editor_layout
+from .analysis import AtlasStatistics, compute_atlas_statistics, validate_atlas_project
+from .layout import EditorGeometry, EditorLayout, compute_editor_layout
+from .messages import MESSAGE_PAGE_SIZE, MessageCenterSnapshot, build_message_center
 from .state import EditorState, get_editor_state
 
 
@@ -33,7 +36,12 @@ class CanvasSnapshot:
     unlock_enabled: bool
     free_enabled: bool
     pack_enabled: bool
-    repack_enabled: bool
+    pack_all_enabled: bool
+    include_manual: bool
+    statistics: AtlasStatistics
+    validation_issue_count: int
+    validation_issue_details: tuple[str, ...]
+    message_center: MessageCenterSnapshot
     active_object_region_id: str
     active_object_region_is_ancestor: bool
     object_highlights: tuple["RegionObjectHighlight", ...]
@@ -165,6 +173,26 @@ def region_info_lines(region: RegionRecord) -> tuple[str, str, str, str]:
             f"Status: {region_display_label(region)}"
         ),
     )
+
+
+def validation_issue_detail_lines(
+    issues,
+    *,
+    width: int = 42,
+    max_lines: int = 2,
+) -> tuple[str, ...]:
+    """Expose the first canonical validation reason in compact readable lines."""
+    issues = tuple(issues)
+    if not issues or max_lines <= 0:
+        return ()
+    first = issues[0]
+    wrapped = textwrap.wrap(
+        str(first.message),
+        width=max(12, int(width)),
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return tuple(wrapped[:max_lines])
 
 
 class AtlasCanvasController:
@@ -303,6 +331,10 @@ class AtlasCanvasController:
         selected_objects,
     ) -> tuple[RegionObjectHighlight, ...]:
         visible_ids = tuple(region.region_id for region in visible_regions)
+        selected_objects = tuple(selected_objects)
+        active_is_selected = any(obj is active_object for obj in selected_objects)
+        if not active_is_selected:
+            active_object = None
         active_region = self._synchronize_active_owner(active_object)
         highlights: dict[str, RegionObjectHighlight] = {}
         ranks = {
@@ -359,6 +391,7 @@ class AtlasCanvasController:
         viewport_height: float,
         active_object=None,
         selected_objects=None,
+        geometry: EditorGeometry | None = None,
     ) -> CanvasSnapshot:
         view_region = self._current_view_region()
         visible_regions = self.bridge.get_visible_regions(
@@ -416,6 +449,21 @@ class AtlasCanvasController:
             selected_free,
             free_merge_target,
         )
+        allocator = self.bridge._load_allocator()
+        statistics = compute_atlas_statistics(allocator)
+        validation = validate_atlas_project(self.scene)
+        message_center = build_message_center(
+            validation.issues,
+            self.state.status_message,
+            self.state.status_severity,
+            expanded=self.state.message_center_expanded,
+            index=self.state.message_center_index,
+        )
+        if not message_center.entries and self.state.message_center_expanded:
+            self.state.message_center_expanded = False
+            message_center = build_message_center((), expanded=False)
+        if message_center.index != self.state.message_center_index:
+            self.state.message_center_index = message_center.index
         layout = compute_editor_layout(
             viewport_width,
             viewport_height,
@@ -427,6 +475,10 @@ class AtlasCanvasController:
                 self.scene.adaptive_atlas.atlas_size
                 if view_region is None
                 else view_region.size
+            ),
+            geometry=geometry,
+            message_panel_expanded=bool(
+                message_center.expanded and message_center.entries
             ),
         )
         return CanvasSnapshot(
@@ -459,7 +511,14 @@ class AtlasCanvasController:
                 and not selected_region.locked
             ),
             pack_enabled=True,
-            repack_enabled=True,
+            pack_all_enabled=True,
+            include_manual=bool(self.state.include_manual),
+            statistics=statistics,
+            validation_issue_count=len(validation.issues),
+            validation_issue_details=validation_issue_detail_lines(
+                validation.issues,
+            ),
+            message_center=message_center,
             active_object_region_id=(
                 "" if active_region is None else active_region.region_id
             ),
@@ -604,6 +663,7 @@ class AtlasCanvasController:
                 selected_free,
                 target,
             ) or f"Selected: {label} {selected.size}\N{SUPERSCRIPT TWO}"
+            self.state.status_severity = "INFO"
             self.state.request_refresh()
             return BridgeActionResult(True, self.state.status_message, region_id)
 
@@ -613,6 +673,7 @@ class AtlasCanvasController:
         self.state.status_message = (
             f"Selected: {label} {selected.size}\N{SUPERSCRIPT TWO}"
         )
+        self.state.status_severity = "INFO"
         if selected.structural_state is NodeState.SPLIT:
             self.state.status_message += " — Enter to open"
         elif (
@@ -631,6 +692,7 @@ class AtlasCanvasController:
                 self.state.status_message = activation.message
             else:
                 self.state.status_message = activation.message
+                self.state.status_severity = "ERROR"
                 self.state.request_refresh()
                 return BridgeActionResult(
                     False,
@@ -648,6 +710,7 @@ class AtlasCanvasController:
         affected_region_ids: tuple[str, ...] = (),
     ) -> BridgeActionResult:
         self.state.status_message = message
+        self.state.status_severity = "INFO" if success else "ERROR"
         self.state.request_refresh()
         return BridgeActionResult(
             success,
@@ -721,6 +784,26 @@ class AtlasCanvasController:
         return self._navigation_result(
             True,
             f"{action} {owner_name} to {allocated_size}\N{SUPERSCRIPT TWO}.",
+            result.region_id,
+            result.affected_region_ids,
+        )
+
+    def validate_selected_assignment(self, active_object) -> BridgeActionResult:
+        """Preflight placement before an Undo operator is invoked from modal UI."""
+        visible = self._current_visible_regions()
+        selected = self._selected_visible_region(visible)
+        if selected is None:
+            return self._navigation_result(False, "Select a region first.")
+        has_hint = self.state.placement_hint_region_id == selected.region_id
+        result = self.bridge.validate_object_placement(
+            active_object,
+            selected.region_id,
+            hint_x=self.state.placement_hint_x if has_hint else None,
+            hint_y=self.state.placement_hint_y if has_hint else None,
+        )
+        return self._navigation_result(
+            result.success,
+            result.message,
             result.region_id,
             result.affected_region_ids,
         )
@@ -809,6 +892,50 @@ class AtlasCanvasController:
         if success:
             self._normalize_after_mutation(self.state.canvas_selected_region_id)
         return self._navigation_result(success, message)
+
+    def toggle_include_manual(self) -> BridgeActionResult:
+        self.state.include_manual = not self.state.include_manual
+        return self._navigation_result(
+            True,
+            f"Include Manual: {'On' if self.state.include_manual else 'Off'}",
+        )
+
+    def message_center_action(self, action: str) -> BridgeActionResult:
+        messages = build_message_center(
+            validate_atlas_project(self.scene).issues,
+            self.state.status_message,
+            self.state.status_severity,
+            expanded=self.state.message_center_expanded,
+            index=self.state.message_center_index,
+        )
+        if action == "MESSAGE_TOGGLE":
+            self.state.message_center_expanded = not self.state.message_center_expanded
+        elif action == "MESSAGE_CLOSE":
+            self.state.message_center_expanded = False
+        elif action == "MESSAGE_PREV" and messages.entries:
+            self.state.message_center_index = max(
+                0,
+                messages.index - MESSAGE_PAGE_SIZE,
+            )
+        elif action == "MESSAGE_NEXT" and messages.entries:
+            last_page = ((len(messages.entries) - 1) // MESSAGE_PAGE_SIZE) * MESSAGE_PAGE_SIZE
+            self.state.message_center_index = min(
+                last_page,
+                messages.index + MESSAGE_PAGE_SIZE,
+            )
+        else:
+            return self._navigation_result(False, "No Message Center action available.")
+        self.state.request_refresh()
+        return BridgeActionResult(True, "Message Center updated.")
+
+    def validate_atlas(self) -> BridgeActionResult:
+        report = validate_atlas_project(self.scene)
+        if report.valid:
+            return self._navigation_result(True, "Validate Atlas: no issues found.")
+        return self._navigation_result(
+            False,
+            f"Validate Atlas: {len(report.issues)} issue(s) · {report.issues[0].message}",
+        )
 
     def enter_selected(self) -> BridgeActionResult:
         """Enter the selected split region without changing the hierarchy."""

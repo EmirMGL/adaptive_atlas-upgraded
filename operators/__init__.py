@@ -5,18 +5,45 @@ from bpy.props import EnumProperty, IntProperty
 
 from ..core.constants import (
     ATLAS_SIZE_OPTIONS,
-    AUTO_RESOLUTION,
     CELL_SIZE_OPTIONS,
     available_default_cell_sizes,
     available_requested_resolutions,
 )
 from ..core.allocator import REGION_STATE_VERSION, HierarchicalAtlasAllocator
-from ..editor import reset_editor_state
+from ..editor import (
+    begin_atlas_transaction,
+    clear_all_atlas_histories,
+    clear_atlas_history,
+    commit_atlas_transaction,
+    reset_editor_state,
+)
 from ..utils.property_sync import set_locked_without_callback
 from ..utils.validation import validate_project_settings
-from .allocation import ALLOCATION_OPERATOR_CLASSES, clear_assignment_metadata
-from .canvas import CANVAS_OPERATOR_CLASSES, shutdown_all_canvases
-from .inspector import INSPECTOR_OPERATOR_CLASSES
+from .allocation import (
+    ALLOCATION_OPERATOR_CLASSES,
+    clear_assignment_metadata,
+    set_objects_resolution,
+)
+from .canvas import (
+    CANVAS_OPERATOR_CLASSES,
+    register_canvas_handlers,
+    shutdown_all_canvases,
+)
+from ..properties import PROJECT_DATA_SCHEMA_VERSION, migrate_project_schema
+
+
+def _persistent_handler(function):
+    persistent = getattr(
+        getattr(getattr(bpy, "app", None), "handlers", None),
+        "persistent",
+        None,
+    )
+    return function if persistent is None else persistent(function)
+
+
+@_persistent_handler
+def _clear_atlas_history_on_load(_filepath=None) -> None:
+    clear_all_atlas_histories()
 
 
 _ASSIGNMENT_DERIVED_FIELDS = (
@@ -50,6 +77,9 @@ def _restore_assignment_metadata(data, snapshot: tuple) -> None:
 def initialize_atlas_project(scene) -> tuple[bool, str]:
     """Transactionally replace the hierarchy and clear derived assignments."""
     project = scene.adaptive_atlas
+    migrated, migration_message = migrate_project_schema(scene)
+    if not migrated:
+        return False, migration_message
     errors = validate_project_settings(
         project.atlas_size,
         project.default_cell_size,
@@ -109,6 +139,7 @@ def initialize_atlas_project(scene) -> tuple[bool, str]:
         return False, f"Could not initialize atlas safely: {error}"
 
     reset_editor_state(scene)
+    clear_atlas_history(scene)
     from .canvas import notify_canvas_data_changed
 
     notify_canvas_data_changed(scene)
@@ -125,7 +156,7 @@ class ADAPTIVEATLAS_OT_set_project_value(bpy.types.Operator):
 
     bl_idname = "adaptive_atlas.set_project_value"
     bl_label = "Set Adaptive Atlas Project Value"
-    bl_options = {"INTERNAL"}
+    bl_options = {"INTERNAL", "UNDO"}
 
     setting: EnumProperty(
         name="Setting",
@@ -212,6 +243,7 @@ class ADAPTIVEATLAS_OT_set_project_value(bpy.types.Operator):
             )
         else:
             project.last_pack_message = "Project settings changed; pack again"
+        clear_atlas_history(context.scene)
         return {"FINISHED"}
 
 
@@ -220,33 +252,30 @@ class ADAPTIVEATLAS_OT_set_object_resolution(bpy.types.Operator):
 
     bl_idname = "adaptive_atlas.set_object_resolution"
     bl_label = "Set Object Atlas Resolution"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
-    value: IntProperty(name="Resolution", min=AUTO_RESOLUTION)
+    value: IntProperty(name="Resolution", min=1)
 
     @classmethod
     def poll(cls, context):
         return context.object is not None and context.object.type == "MESH"
 
     def execute(self, context):
-        project = context.scene.adaptive_atlas
-        allowed = available_requested_resolutions(
-            project.atlas_size,
-            project.minimum_region_size,
+        before = begin_atlas_transaction(context.scene)
+        selected = tuple(
+            obj
+            for obj in getattr(context, "selected_objects", ())
+            if getattr(obj, "type", None) == "MESH"
+        ) or (context.object,)
+        success, message = set_objects_resolution(
+            context.scene,
+            selected,
+            int(self.value),
         )
-        if self.value != AUTO_RESOLUTION and self.value not in allowed:
-            self.report(
-                {"ERROR"},
-                "Resolution is not valid for the current atlas settings",
-            )
-            return {"CANCELLED"}
-
-        allocation = context.object.adaptive_atlas
-        allocation.requested_resolution = self.value
-        allocation.allocation_state = "UNALLOCATED"
-        allocation.allocation_message = "Resolution changed; pack again"
-        project.last_pack_success = False
-        return {"FINISHED"}
+        self.report({"INFO"} if success else {"ERROR"}, message)
+        if success:
+            commit_atlas_transaction(context.scene, "Resolution", before)
+        return {"FINISHED"} if success else {"CANCELLED"}
 
 
 class ADAPTIVEATLAS_OT_initialize(bpy.types.Operator):
@@ -255,9 +284,12 @@ class ADAPTIVEATLAS_OT_initialize(bpy.types.Operator):
     bl_idname = "adaptive_atlas.initialize"
     bl_label = "Initialize Atlas"
     bl_description = "Validate and initialize the Adaptive Atlas project"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         success, message = initialize_atlas_project(context.scene)
+        if success:
+            clear_atlas_history(context.scene)
         self.report({"INFO"} if success else {"ERROR"}, message)
         return {"FINISHED"} if success else {"CANCELLED"}
 
@@ -267,17 +299,93 @@ _CLASSES = (
     ADAPTIVEATLAS_OT_set_object_resolution,
     ADAPTIVEATLAS_OT_initialize,
     *ALLOCATION_OPERATOR_CLASSES,
-    *INSPECTOR_OPERATOR_CLASSES,
     *CANVAS_OPERATOR_CLASSES,
 )
 
+_LEGACY_INSPECTOR_CLASS_NAMES = (
+    "ADAPTIVEATLAS_OT_inspector_select_region",
+    "ADAPTIVEATLAS_OT_inspector_navigate",
+    "ADAPTIVEATLAS_OT_inspector_region_action",
+)
+
+_LEGACY_INSPECTOR_RNA_IDENTIFIERS = (
+    "ADAPTIVEATLAS_OT_inspector_select_region",
+    "ADAPTIVEATLAS_OT_inspector_navigate",
+    "ADAPTIVEATLAS_OT_inspector_region_action",
+)
+
+
+def registered_legacy_inspector_operators() -> tuple[str, ...]:
+    """Return actual legacy operator RNA, independent of bpy.ops proxy behavior."""
+    resolver = getattr(
+        getattr(bpy.types, "Operator", None),
+        "bl_rna_get_subclass_py",
+        None,
+    )
+    registered = []
+    for class_name, rna_identifier in zip(
+        _LEGACY_INSPECTOR_CLASS_NAMES,
+        _LEGACY_INSPECTOR_RNA_IDENTIFIERS,
+    ):
+        try:
+            legacy_class = getattr(bpy.types, class_name, None)
+        except (AttributeError, ReferenceError, RuntimeError):
+            legacy_class = None
+        if legacy_class is None and callable(resolver):
+            try:
+                legacy_class = resolver(rna_identifier, None)
+            except (AttributeError, ReferenceError, RuntimeError, TypeError):
+                legacy_class = None
+        if legacy_class is not None:
+            registered.append(rna_identifier)
+    return tuple(registered)
+
+
+def _retire_legacy_inspector_operators() -> None:
+    """Unregister inspector RNA left behind by an in-place extension update."""
+    for class_name, rna_identifier in zip(
+        _LEGACY_INSPECTOR_CLASS_NAMES,
+        _LEGACY_INSPECTOR_RNA_IDENTIFIERS,
+    ):
+        try:
+            legacy_class = getattr(bpy.types, class_name, None)
+        except (AttributeError, ReferenceError, RuntimeError):
+            legacy_class = None
+        if legacy_class is None:
+            resolver = getattr(
+                getattr(bpy.types, "Operator", None),
+                "bl_rna_get_subclass_py",
+                None,
+            )
+            if callable(resolver):
+                try:
+                    legacy_class = resolver(rna_identifier, None)
+                except (AttributeError, ReferenceError, RuntimeError, TypeError):
+                    legacy_class = None
+        if legacy_class is None:
+            continue
+        try:
+            bpy.utils.unregister_class(legacy_class)
+        except (RuntimeError, ValueError):
+            pass
+
 
 def register() -> None:
+    _retire_legacy_inspector_operators()
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
+    register_canvas_handlers()
+    load_pre = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "load_pre", None)
+    if load_pre is not None and _clear_atlas_history_on_load not in load_pre:
+        load_pre.append(_clear_atlas_history_on_load)
 
 
 def unregister() -> None:
+    load_pre = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "load_pre", None)
+    if load_pre is not None and _clear_atlas_history_on_load in load_pre:
+        load_pre.remove(_clear_atlas_history_on_load)
+    clear_all_atlas_histories()
     shutdown_all_canvases()
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
+    _retire_legacy_inspector_operators()

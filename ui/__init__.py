@@ -2,21 +2,13 @@
 
 import bpy
 
-from ..core.allocation_models import NodeState, RegionStatus
 from ..core.constants import (
     ATLAS_SIZE_OPTIONS,
-    AUTO_RESOLUTION,
     available_default_cell_sizes,
     available_minimum_cell_sizes,
     available_requested_resolutions,
 )
-from ..editor import (
-    BlenderRegionBridge,
-    RegionBridgeError,
-    RegionInspectorController,
-    clear_editor_states,
-    get_editor_state,
-)
+from ..editor import clear_editor_states
 from ..operators.canvas import canvas_is_open
 
 
@@ -29,168 +21,21 @@ def _draw_setting_operator(layout, *, label: str, setting: str, value: int) -> N
     operator.value = value
 
 
-def _draw_region_inspector(layout, context) -> None:
-    box = layout.box()
-    box.label(text="Region Inspector")
-    project = context.scene.adaptive_atlas
-    if not project.region_state_json:
-        box.label(text="Initialize the atlas to inspect regions.", icon="INFO")
-        return
+def _uniform_pair_state(values, enabled_value=True):
+    """Return secondary text and depressed sides without changing object data."""
+    values = set(values)
+    if len(values) != 1:
+        return "Mixed", False, False
+    current = next(iter(values))
+    active = current == enabled_value
+    return ("ON" if active else "OFF"), active, not active
 
-    state = get_editor_state(context.scene)
-    try:
-        controller = RegionInspectorController(context.scene, state)
-        snapshot = controller.snapshot()
-        bridge = BlenderRegionBridge(context.scene)
-    except RegionBridgeError as error:
-        box.label(text=str(error), icon="ERROR")
-        return
 
-    breadcrumb = " > ".join(item.label for item in snapshot.breadcrumbs)
-    box.label(text=breadcrumb)
-
-    navigation = box.row(align=True)
-    previous = navigation.operator(
-        "adaptive_atlas.inspector_navigate",
-        text="Previous",
-        icon="TRIA_LEFT",
-    )
-    previous.action = "PREVIOUS"
-    navigation.label(
-        text=(
-            f"{snapshot.selected_index + 1} / {len(snapshot.visible_regions)}"
-            if snapshot.selected_region is not None
-            else "0 / 0"
-        )
-    )
-    following = navigation.operator(
-        "adaptive_atlas.inspector_navigate",
-        text="Next",
-        icon="TRIA_RIGHT",
-    )
-    following.action = "NEXT"
-    navigation.enabled = bool(snapshot.visible_regions)
-
-    region_grid = box.grid_flow(
-        row_major=True,
-        columns=2,
-        even_columns=True,
-        even_rows=False,
-        align=True,
-    )
-    for region in snapshot.visible_regions:
-        select = region_grid.operator(
-            "adaptive_atlas.inspector_select_region",
-            text=(
-                f"Cell {region.cell_number}. "
-                f"{region.size} {region.structural_state.value}"
-            ),
-            depress=(
-                snapshot.selected_region is not None
-                and region.region_id == snapshot.selected_region.region_id
-            ),
-        )
-        select.region_id = region.region_id
-
-    selected = snapshot.selected_region
-    if selected is None:
-        box.label(text="No visible region selected.", icon="INFO")
-        return
-
-    details = box.box()
-    details.label(text="Selected Region")
-    details.label(text=f"Resolution tier: {selected.size}")
-    details.label(
-        text=(
-            f"Cell {selected.cell_number}  "
-            f"R{selected.row} C{selected.column}"
-        )
-    )
-    details.label(text=f"Size: {selected.size} x {selected.size} px")
-    details.label(text=f"Pixel: x={selected.x}, y={selected.y}")
-    details.label(text=f"State: {selected.structural_state.value}")
-    owner = bridge.resolve_uuid_to_object(selected.owner_uuid)
-    owner_name = (
-        owner.name
-        if owner is not None
-        else selected.owner_label or ("Unresolved" if selected.owner_uuid else "None")
-    )
-    details.label(text=f"Owner: {owner_name}")
-    details.label(text=f"Locked: {'Yes' if selected.locked else 'No'}")
-    details.label(
-        text=(
-            "Split: Yes"
-            if selected.structural_state is NodeState.SPLIT
-            else "Split: No"
-        )
-    )
-    details.label(text=f"Region ID: {selected.region_id}")
-
-    navigation_actions = box.row(align=True)
-    back_row = navigation_actions.row(align=True)
-    back_row.enabled = bool(state.view_region_id)
-    back = back_row.operator(
-        "adaptive_atlas.inspector_navigate",
-        text="Back",
-    )
-    back.action = "BACK"
-    enter_row = navigation_actions.row(align=True)
-    enter_row.enabled = selected.structural_state is NodeState.SPLIT
-    enter = enter_row.operator(
-        "adaptive_atlas.inspector_navigate",
-        text="Enter",
-    )
-    enter.action = "ENTER"
-
-    can_split = (
-        selected.structural_state is NodeState.FREE
-        and selected.is_leaf
-        and selected.size > project.minimum_region_size
-        and not selected.error_message
-    )
-    can_merge = (
-        selected.structural_state is NodeState.SPLIT
-        and selected.propagated_status is RegionStatus.FREE
-    )
-    action_row = box.row(align=True)
-    split_row = action_row.row(align=True)
-    split_row.enabled = can_split
-    split = split_row.operator(
-        "adaptive_atlas.inspector_region_action",
-        text="Split",
-    )
-    split.action = "SPLIT"
-    merge_row = action_row.row(align=True)
-    merge_row.enabled = can_merge
-    merge = merge_row.operator(
-        "adaptive_atlas.inspector_region_action",
-        text="Merge",
-    )
-    merge.action = "MERGE"
-
-    is_occupied = selected.structural_state is NodeState.OCCUPIED
-    allocation_row = box.row(align=True)
-    lock_row = allocation_row.row(align=True)
-    lock_row.enabled = is_occupied and not selected.locked
-    lock = lock_row.operator(
-        "adaptive_atlas.inspector_region_action",
-        text="Lock",
-    )
-    lock.action = "LOCK"
-    unlock_row = allocation_row.row(align=True)
-    unlock_row.enabled = is_occupied and selected.locked
-    unlock = unlock_row.operator(
-        "adaptive_atlas.inspector_region_action",
-        text="Unlock",
-    )
-    unlock.action = "UNLOCK"
-    free_row = allocation_row.row(align=True)
-    free_row.enabled = is_occupied and not selected.locked
-    free = free_row.operator(
-        "adaptive_atlas.inspector_region_action",
-        text="Free",
-    )
-    free.action = "FREE"
+def _selected_mesh_summary(selected_meshes) -> str:
+    meshes = tuple(selected_meshes)
+    if len(meshes) == 1:
+        return f"Selected Mesh: {meshes[0].name}"
+    return f"Selected Meshes: {len(meshes)}"
 
 
 class ADAPTIVEATLAS_MT_atlas_size(bpy.types.Menu):
@@ -245,19 +90,14 @@ class ADAPTIVEATLAS_MT_object_resolution(bpy.types.Menu):
     bl_label = "Requested Resolution"
 
     def draw(self, context):
-        automatic = self.layout.operator(
-            "adaptive_atlas.set_object_resolution",
-            text="Auto",
-        )
-        automatic.value = AUTO_RESOLUTION
-
+        self.layout.operator_context = "INVOKE_DEFAULT"
         project = context.scene.adaptive_atlas
         for size in available_requested_resolutions(
             project.atlas_size,
             project.minimum_region_size,
         ):
             operator = self.layout.operator(
-                "adaptive_atlas.set_object_resolution",
+                "adaptive_atlas.set_batch_resolution",
                 text=str(size),
             )
             operator.value = size
@@ -319,37 +159,134 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             depress=canvas_is_open(context.window, context.area),
         )
 
-        layout.separator()
-        _draw_region_inspector(layout, context)
-
+        selected_meshes = tuple(
+            obj
+            for obj in getattr(context, "selected_objects", ())
+            if obj.type == "MESH"
+        )
         obj = context.object
-        if obj is None or obj.type != "MESH":
+        if not selected_meshes and obj is not None and obj.type == "MESH":
+            selected_meshes = (obj,)
+        if not selected_meshes:
             layout.separator()
-            layout.label(text="Select a mesh object", icon="INFO")
+            layout.label(text="Select one or more mesh objects", icon="INFO")
             return
 
-        allocation = obj.adaptive_atlas
+        participating = tuple(
+            item for item in selected_meshes if item.adaptive_atlas.enabled
+        )
+        allocation = obj.adaptive_atlas if obj is not None and obj.type == "MESH" else selected_meshes[0].adaptive_atlas
         box = layout.box()
-        box.label(text=f"Object: {obj.name}", icon="MESH_DATA")
-        box.prop(allocation, "enabled")
+        box.label(text=_selected_mesh_summary(selected_meshes), icon="MESH_DATA")
 
-        resolution_text = (
-            "Auto"
-            if allocation.requested_resolution == AUTO_RESOLUTION
-            else str(allocation.requested_resolution)
+        enabled_values = {item.adaptive_atlas.enabled for item in selected_meshes}
+        enabled_text, enable_depressed, disable_depressed = _uniform_pair_state(
+            enabled_values,
+            True,
         )
         row = box.row(align=True)
+        row.label(text=f"Use in Atlas: {enabled_text}")
+        row.operator_context = "INVOKE_DEFAULT"
+        enable = row.operator(
+            "adaptive_atlas.set_participation",
+            text="Enable",
+            depress=enable_depressed,
+        )
+        enable.enabled = True
+        disable = row.operator(
+            "adaptive_atlas.set_participation",
+            text="Disable",
+            depress=disable_depressed,
+        )
+        disable.enabled = False
+
+        resolution_values = {item.adaptive_atlas.requested_resolution for item in participating}
+        if not resolution_values:
+            resolution_text = "No participating objects"
+        elif len(resolution_values) > 1:
+            resolution_text = "Mixed"
+        else:
+            resolution = next(iter(resolution_values))
+            resolution_text = str(resolution)
+        row = box.row(align=True)
         row.label(text="Resolution:")
-        row.menu(
+        resolution_menu = row.row(align=True)
+        resolution_menu.enabled = bool(participating)
+        resolution_menu.menu(
             ADAPTIVEATLAS_MT_object_resolution.bl_idname,
             text=resolution_text,
         )
-        box.prop(allocation, "allocation_mode")
-        lock_row = box.row()
-        lock_row.enabled = allocation.allocation_state == "ALLOCATED"
-        lock_row.prop(allocation, "locked")
 
-        if allocation.allocation_state == "ALLOCATED":
+        mode_values = {
+            ("AUTO" if item.adaptive_atlas.allocation_mode == "AUTOMATIC" else item.adaptive_atlas.allocation_mode)
+            for item in participating
+        }
+        if mode_values:
+            mode_state, auto_depressed, manual_depressed = _uniform_pair_state(
+                mode_values,
+                "AUTO",
+            )
+            mode_text = "Mixed" if mode_state == "Mixed" else next(iter(mode_values))
+        else:
+            mode_text, auto_depressed, manual_depressed = (
+                "No participating objects",
+                False,
+                False,
+            )
+        row = box.row(align=True)
+        row.label(text=f"Allocation Mode: {mode_text}")
+        mode_controls = row.row(align=True)
+        mode_controls.enabled = bool(participating)
+        automatic = mode_controls.operator(
+            "adaptive_atlas.set_allocation_mode",
+            text="AUTO",
+            depress=auto_depressed,
+        )
+        automatic.mode = "AUTO"
+        manual = mode_controls.operator(
+            "adaptive_atlas.set_allocation_mode",
+            text="MANUAL",
+            depress=manual_depressed,
+        )
+        manual.mode = "MANUAL"
+
+        allocated = tuple(item for item in participating if item.adaptive_atlas.allocation_state == "ALLOCATED")
+        lock_values = {item.adaptive_atlas.locked for item in allocated}
+        if lock_values:
+            lock_state, lock_depressed, unlock_depressed = _uniform_pair_state(
+                lock_values,
+                True,
+            )
+            lock_text = (
+                "Mixed"
+                if lock_state == "Mixed"
+                else ("Locked" if lock_depressed else "Unlocked")
+            )
+        else:
+            lock_text, lock_depressed, unlock_depressed = (
+                "No allocations",
+                False,
+                False,
+            )
+        row = box.row(align=True)
+        row.label(text=f"Lock: {lock_text}")
+        lock_controls = row.row(align=True)
+        lock_controls.enabled = bool(allocated)
+        lock_controls.operator(
+            "adaptive_atlas.lock_selected",
+            text="Lock",
+            depress=lock_depressed,
+        )
+        lock_controls.operator(
+            "adaptive_atlas.unlock_selected",
+            text="Unlock",
+            depress=unlock_depressed,
+        )
+        free_controls = box.row(align=True)
+        free_controls.enabled = bool(allocated)
+        free_controls.operator("adaptive_atlas.free_selected", text="Free Selected")
+
+        if obj is not None and obj.type == "MESH" and allocation.allocation_state == "ALLOCATED":
             box.label(
                 text=(
                     f"Assigned: ({allocation.assigned_x}, "
@@ -364,19 +301,7 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             box.label(text="Assigned: none")
 
         layout.separator()
-        allocation_column = layout.column(align=True)
-        allocation_column.label(text="Allocation")
-        row = allocation_column.row(align=True)
-        row.operator("adaptive_atlas.pack_allocations", text="Pack Allocations")
-        row.operator("adaptive_atlas.repack_unlocked", text="Repack Unlocked")
-
-        row = allocation_column.row(align=True)
-        row.operator("adaptive_atlas.lock_selected", text="Lock Selected")
-        row.operator("adaptive_atlas.unlock_selected", text="Unlock Selected")
-        allocation_column.operator(
-            "adaptive_atlas.free_selected",
-            text="Free Selected Allocation",
-        )
+        layout.label(text="Spatial actions are in Atlas Editor", icon="INFO")
 
 
 ADAPTIVEATLAS_OT_IDNAME = "adaptive_atlas.initialize"

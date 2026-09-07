@@ -12,13 +12,20 @@ from bpy.props import (
 )
 
 from .core.constants import (
-    AUTO_RESOLUTION,
     DEFAULT_ATLAS_SIZE,
     DEFAULT_CELL_SIZE,
     DEFAULT_MINIMUM_REGION_SIZE,
     DEFAULT_PADDING_PIXELS,
 )
 from .utils.property_sync import lock_update_is_suppressed
+
+
+PROJECT_DATA_SCHEMA_VERSION = 3
+
+
+def _persistent_handler(function):
+    handlers = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "persistent", None)
+    return function if handlers is None else handlers(function)
 
 
 def _ensure_identifier_when_enabled(allocation, _context) -> None:
@@ -132,6 +139,19 @@ class ADAPTIVEATLAS_PG_project(bpy.types.PropertyGroup):
         options={"HIDDEN"},
     )
 
+    project_data_schema_version: IntProperty(
+        name="Adaptive Atlas Project Schema",
+        default=1,
+        min=1,
+        options={"HIDDEN"},
+    )
+
+    project_data_schema_error: StringProperty(
+        name="Adaptive Atlas Schema Error",
+        default="",
+        options={"HIDDEN"},
+    )
+
 
 class ADAPTIVEATLAS_PG_object_allocation(bpy.types.PropertyGroup):
     """Persistent object-owned allocation request and assigned pixel rectangle."""
@@ -165,26 +185,31 @@ class ADAPTIVEATLAS_PG_object_allocation(bpy.types.PropertyGroup):
 
     requested_resolution: IntProperty(
         name="Requested Resolution",
-        description="Requested square allocation in pixels; zero means Auto",
-        default=AUTO_RESOLUTION,
-        min=AUTO_RESOLUTION,
+        description="Explicit requested square allocation size in pixels",
+        default=DEFAULT_CELL_SIZE,
+        min=1,
     )
 
     allocation_mode: EnumProperty(
         name="Allocation Mode",
         items=(
             (
-                "AUTOMATIC",
-                "Automatic",
-                "Place this request automatically during packing",
+                "AUTO",
+                "Auto",
+                "Ordinary packing may relocate this object when it is in scope",
             ),
             (
                 "MANUAL",
                 "Manual",
-                "Use exact leaf-region placement through the allocator bridge",
+                "Preserve placement unless Include Manual is enabled for packing",
+            ),
+            (
+                "AUTOMATIC",
+                "Legacy Automatic",
+                "Compatibility value migrated to Auto when old project data loads",
             ),
         ),
-        default="AUTOMATIC",
+        default="AUTO",
     )
 
     locked: BoolProperty(
@@ -230,6 +255,128 @@ _CLASSES = (
 )
 
 
+def _legacy_resolution_fallback(project) -> int:
+    """Return the documented numeric fallback for an unallocated legacy AUTO."""
+    from .core.constants import available_requested_resolutions
+
+    allowed = available_requested_resolutions(
+        int(project.atlas_size),
+        int(project.minimum_region_size),
+    )
+    if not allowed:
+        raise ValueError("Project settings provide no legal requested resolution")
+    preferred = int(project.default_cell_size)
+    not_larger = tuple(size for size in allowed if size <= preferred)
+    return max(not_larger) if not_larger else min(allowed)
+
+
+def migrate_project_schema(scene) -> tuple[bool, str]:
+    """Transactionally migrate legacy placement and Resolution AUTO semantics."""
+    project = scene.adaptive_atlas
+    version = int(getattr(project, "project_data_schema_version", 1))
+    if version == PROJECT_DATA_SCHEMA_VERSION:
+        return True, "Project schema is current"
+    if version > PROJECT_DATA_SCHEMA_VERSION:
+        message = (
+            f"Project schema {version} is newer than supported schema "
+            f"{PROJECT_DATA_SCHEMA_VERSION}."
+        )
+        project.project_data_schema_error = message
+        return False, message
+    if version not in {1, 2}:
+        message = f"Project schema {version} cannot be migrated safely."
+        project.project_data_schema_error = message
+        return False, message
+
+    from .editor.analysis import validate_atlas_project
+
+    before_report = validate_atlas_project(
+        scene,
+        allow_legacy_modes=True,
+        allow_legacy_resolution=True,
+    )
+    if not before_report.valid:
+        message = "Schema migration rejected: " + before_report.issues[0].message
+        project.project_data_schema_error = message
+        return False, message
+
+    allocations = tuple(
+        obj.adaptive_atlas
+        for obj in getattr(scene, "objects", ())
+        if getattr(obj, "type", None) == "MESH"
+        and hasattr(obj, "adaptive_atlas")
+    )
+    modes_before = tuple(str(data.allocation_mode) for data in allocations)
+    resolutions_before = tuple(int(data.requested_resolution) for data in allocations)
+    schema_before = version
+    error_before = str(getattr(project, "project_data_schema_error", ""))
+    try:
+        fallback = _legacy_resolution_fallback(project)
+        for data in allocations:
+            if version == 1:
+                # 0.2.8 moved both old values during ordinary packing. Mapping
+                # both to AUTO preserves that behavior instead of newly pinning.
+                data.allocation_mode = "AUTO"
+            elif data.allocation_mode == "AUTOMATIC":
+                data.allocation_mode = "AUTO"
+            if int(data.requested_resolution) <= 0:
+                if (
+                    data.allocation_state == "ALLOCATED"
+                    and int(data.assigned_width) > 0
+                    and int(data.assigned_width) == int(data.assigned_height)
+                ):
+                    data.requested_resolution = int(data.assigned_width)
+                else:
+                    data.requested_resolution = fallback
+        project.project_data_schema_version = PROJECT_DATA_SCHEMA_VERSION
+        project.project_data_schema_error = ""
+        after_report = validate_atlas_project(scene)
+        if not after_report.valid:
+            raise ValueError(after_report.issues[0].message)
+    except Exception as error:
+        for data, mode, resolution in zip(
+            allocations,
+            modes_before,
+            resolutions_before,
+        ):
+            data.allocation_mode = mode
+            data.requested_resolution = resolution
+        project.project_data_schema_version = schema_before
+        project.project_data_schema_error = error_before
+        message = f"Schema migration rejected: {error}"
+        project.project_data_schema_error = message
+        return False, message
+    return True, (
+        f"Adaptive Atlas project schema migrated from {version} to "
+        f"{PROJECT_DATA_SCHEMA_VERSION}"
+    )
+
+
+def migrate_all_projects() -> None:
+    for scene in tuple(getattr(getattr(bpy, "data", None), "scenes", ())):
+        if hasattr(scene, "adaptive_atlas"):
+            migrate_project_schema(scene)
+
+
+@_persistent_handler
+def _migrate_projects_after_load(_unused=None) -> None:
+    migrate_all_projects()
+    from .operators.allocation import reconcile_scene_allocations
+
+    for scene in tuple(getattr(getattr(bpy, "data", None), "scenes", ())):
+        if hasattr(scene, "adaptive_atlas"):
+            reconcile_scene_allocations(scene)
+
+
+@_persistent_handler
+def _reconcile_deleted_allocations(scene, _depsgraph=None) -> None:
+    if scene is None or not hasattr(scene, "adaptive_atlas"):
+        return
+    from .operators.allocation import reconcile_scene_allocations
+
+    reconcile_scene_allocations(scene)
+
+
 def register() -> None:
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
@@ -242,9 +389,30 @@ def register() -> None:
         name="Adaptive Atlas Allocation",
         type=ADAPTIVEATLAS_PG_object_allocation,
     )
+    handlers = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "load_post", None)
+    if handlers is not None and _migrate_projects_after_load not in handlers:
+        handlers.append(_migrate_projects_after_load)
+    depsgraph_handlers = getattr(
+        getattr(getattr(bpy, "app", None), "handlers", None),
+        "depsgraph_update_post",
+        None,
+    )
+    if depsgraph_handlers is not None and _reconcile_deleted_allocations not in depsgraph_handlers:
+        depsgraph_handlers.append(_reconcile_deleted_allocations)
+    migrate_all_projects()
 
 
 def unregister() -> None:
+    handlers = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "load_post", None)
+    if handlers is not None and _migrate_projects_after_load in handlers:
+        handlers.remove(_migrate_projects_after_load)
+    depsgraph_handlers = getattr(
+        getattr(getattr(bpy, "app", None), "handlers", None),
+        "depsgraph_update_post",
+        None,
+    )
+    if depsgraph_handlers is not None and _reconcile_deleted_allocations in depsgraph_handlers:
+        depsgraph_handlers.remove(_reconcile_deleted_allocations)
     if hasattr(bpy.types.Object, "adaptive_atlas"):
         del bpy.types.Object.adaptive_atlas
     if hasattr(bpy.types.Scene, "adaptive_atlas"):

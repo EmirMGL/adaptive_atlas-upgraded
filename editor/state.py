@@ -24,6 +24,10 @@ class EditorState:
     active_owner_uuid: str = ""
     contextual_owner_uuid: str = ""
     status_message: str = ""
+    status_severity: str = "INFO"
+    message_center_expanded: bool = False
+    message_center_index: int = 0
+    include_manual: bool = False
     refresh_revision: int = 0
 
     def request_refresh(self) -> int:

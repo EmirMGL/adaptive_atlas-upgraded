@@ -6,9 +6,9 @@ pure allocator package and its tests can run in ordinary Python without BPY.
 
 
 def _registration_modules():
-    from . import operators, properties, ui
+    from . import operators, preferences, properties, ui
 
-    return (properties, operators, ui)
+    return (preferences, properties, operators, ui)
 
 
 def register() -> None:

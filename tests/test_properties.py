@@ -61,6 +61,10 @@ class _Panel:
     pass
 
 
+class _AddonPreferences:
+    pass
+
+
 class _Scene:
     pass
 
@@ -97,6 +101,8 @@ class PropertyModelTests(unittest.TestCase):
         for property_name in (
             "BoolProperty",
             "EnumProperty",
+            "FloatProperty",
+            "FloatVectorProperty",
             "IntProperty",
             "PointerProperty",
             "StringProperty",
@@ -112,11 +118,14 @@ class PropertyModelTests(unittest.TestCase):
                 if isinstance(value, _FakeProperty):
                     setattr(class_type, name, value)
             cls.registered.append(class_type)
+            setattr(bpy.types, class_type.__name__, class_type)
 
         def unregister_class(class_type):
             if class_type not in cls.registered:
                 raise AssertionError(f"Class not registered: {class_type.__name__}")
             cls.registered.remove(class_type)
+            if getattr(bpy.types, class_type.__name__, None) is class_type:
+                delattr(bpy.types, class_type.__name__)
 
         class _OperatorCallable:
             def __init__(self, identifier):
@@ -148,6 +157,7 @@ class PropertyModelTests(unittest.TestCase):
             Operator=_Operator,
             Menu=_Menu,
             Panel=_Panel,
+            AddonPreferences=_AddonPreferences,
             Scene=_Scene,
             Object=_Object,
         )
@@ -162,6 +172,7 @@ class PropertyModelTests(unittest.TestCase):
         cls.extension = importlib.import_module("adaptive_atlas")
         for module_name in (
             "adaptive_atlas.properties",
+            "adaptive_atlas.preferences",
             "adaptive_atlas.operators.allocation",
             "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators.canvas",
@@ -169,7 +180,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.ui",
         ):
             sys.modules.pop(module_name, None)
-        for attribute in ("properties", "operators", "ui"):
+        for attribute in ("properties", "preferences", "operators", "ui"):
             if hasattr(cls.extension, attribute):
                 delattr(cls.extension, attribute)
 
@@ -177,6 +188,7 @@ class PropertyModelTests(unittest.TestCase):
     def tearDownClass(cls):
         for module_name in (
             "adaptive_atlas.properties",
+            "adaptive_atlas.preferences",
             "adaptive_atlas.operators.allocation",
             "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators.canvas",
@@ -184,7 +196,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.ui",
         ):
             sys.modules.pop(module_name, None)
-        for attribute in ("properties", "operators", "ui"):
+        for attribute in ("properties", "preferences", "operators", "ui"):
             if hasattr(cls.extension, attribute):
                 delattr(cls.extension, attribute)
         for module_name, original in cls._original_modules.items():
@@ -203,9 +215,7 @@ class PropertyModelTests(unittest.TestCase):
             registered_names = {class_type.__name__ for class_type in self.registered}
             self.assertIn("ADAPTIVEATLAS_PT_main", registered_names)
             for operator_name in (
-                "ADAPTIVEATLAS_OT_inspector_select_region",
-                "ADAPTIVEATLAS_OT_inspector_navigate",
-                "ADAPTIVEATLAS_OT_inspector_region_action",
+                "ADAPTIVEATLAS_OT_canvas_action",
                 "ADAPTIVEATLAS_OT_canvas_modal",
                 "ADAPTIVEATLAS_OT_open_canvas",
             ):
@@ -214,6 +224,75 @@ class PropertyModelTests(unittest.TestCase):
             self.assertTrue(hasattr(_Object, "adaptive_atlas"))
             self.extension.unregister()
             self.assertEqual([], self.registered)
+
+    def test_atlas_mutations_use_local_history_not_blender_undo_flags(self):
+        self.extension.register()
+        registered = {class_type.__name__: class_type for class_type in self.registered}
+        for name in (
+            "ADAPTIVEATLAS_OT_canvas_action",
+            "ADAPTIVEATLAS_OT_pack_allocations",
+            "ADAPTIVEATLAS_OT_pack_all",
+            "ADAPTIVEATLAS_OT_set_allocation_mode",
+            "ADAPTIVEATLAS_OT_set_participation",
+            "ADAPTIVEATLAS_OT_set_batch_resolution",
+            "ADAPTIVEATLAS_OT_lock_selected",
+            "ADAPTIVEATLAS_OT_unlock_selected",
+            "ADAPTIVEATLAS_OT_free_selected",
+        ):
+            self.assertNotIn("UNDO", registered[name].bl_options)
+        self.assertIn("ADAPTIVEATLAS_OT_atlas_history", registered)
+        self.assertNotIn(
+            "UNDO",
+            registered["ADAPTIVEATLAS_OT_atlas_history"].bl_options,
+        )
+        self.assertNotIn(
+            "UNDO",
+            registered["ADAPTIVEATLAS_OT_canvas_modal"].bl_options,
+        )
+        self.assertNotIn(
+            "UNDO",
+            registered["ADAPTIVEATLAS_OT_reset_editor_colors"].bl_options,
+        )
+        self.assertNotIn("ADAPTIVEATLAS_OT_inspector_navigate", registered)
+
+    def test_in_place_registration_retires_stale_region_inspector_rna(self):
+        bpy = sys.modules["bpy"]
+        legacy_names = (
+            "ADAPTIVEATLAS_OT_inspector_select_region",
+            "ADAPTIVEATLAS_OT_inspector_navigate",
+            "ADAPTIVEATLAS_OT_inspector_region_action",
+        )
+        for name in legacy_names:
+            legacy = type(name, (_Operator,), {"bl_idname": "adaptive_atlas.legacy"})
+            self.registered.append(legacy)
+            setattr(bpy.types, name, legacy)
+
+        self.extension.register()
+
+        registered_names = {class_type.__name__ for class_type in self.registered}
+        for name in legacy_names:
+            self.assertNotIn(name, registered_names)
+            self.assertFalse(hasattr(bpy.types, name))
+
+    def test_uniform_pair_state_illumination_is_read_only(self):
+        self.extension.register()
+        ui = importlib.import_module("adaptive_atlas.ui")
+        self.assertEqual(("ON", True, False), ui._uniform_pair_state((True, True)))
+        self.assertEqual(("OFF", False, True), ui._uniform_pair_state((False, False)))
+        self.assertEqual(("Mixed", False, False), ui._uniform_pair_state((True, False)))
+        self.assertEqual(
+            ("ON", True, False),
+            ui._uniform_pair_state(("AUTO", "AUTO"), "AUTO"),
+        )
+        self.assertEqual(
+            ("OFF", False, True),
+            ui._uniform_pair_state(("MANUAL", "MANUAL"), "AUTO"),
+        )
+        self.assertEqual("Selected Mesh: Crate", ui._selected_mesh_summary((_Object("Crate"),)))
+        self.assertEqual(
+            "Selected Meshes: 2",
+            ui._selected_mesh_summary((_Object("A"), _Object("B"))),
+        )
 
     def test_canvas_visual_style_uses_propagated_status_priority(self):
         self.extension.register()
@@ -244,6 +323,330 @@ class PropertyModelTests(unittest.TestCase):
             colors[expected_marker] = color
 
         self.assertEqual(4, len(colors))
+
+    def test_editor_preferences_are_separate_and_colors_reset(self):
+        self.extension.register()
+        preferences_module = importlib.import_module("adaptive_atlas.preferences")
+        preferences = preferences_module.ADAPTIVEATLAS_AP_preferences()
+        self.assertFalse(preferences.editor_geometry_initialized)
+        self.assertTrue(preferences.confirm_batch_resolution_changes)
+        self.assertTrue(preferences.confirm_removing_objects)
+        preferences.free_color = (1.0, 0.0, 0.0, 1.0)
+        context = SimpleNamespace(
+            preferences=SimpleNamespace(
+                addons={
+                    preferences_module.base_package: SimpleNamespace(
+                        preferences=preferences
+                    )
+                }
+            )
+        )
+        operator = preferences_module.ADAPTIVEATLAS_OT_reset_editor_colors()
+        self.assertEqual({"FINISHED"}, operator.execute(context))
+        self.assertEqual(
+            preferences_module.DEFAULT_EDITOR_COLORS["free_color"],
+            preferences.free_color,
+        )
+
+        preferences.free_color = (1.0, 0.0, 0.0, 1.0)
+        preferences.locked_color = (0.0, 1.0, 0.0, 1.0)
+        reset_one = preferences_module.ADAPTIVEATLAS_OT_reset_editor_color()
+        reset_one.field = "free_color"
+        self.assertEqual({"FINISHED"}, reset_one.execute(context))
+        self.assertEqual(
+            preferences_module.DEFAULT_EDITOR_COLORS["free_color"],
+            preferences.free_color,
+        )
+        self.assertEqual((0.0, 1.0, 0.0, 1.0), preferences.locked_color)
+
+    def test_dead_modal_reference_is_evicted_from_open_state(self):
+        self.extension.register()
+        canvas = importlib.import_module("adaptive_atlas.operators.canvas")
+
+        class Pointer:
+            def __init__(self, value, **fields):
+                self.value = value
+                self.__dict__.update(fields)
+
+            def as_pointer(self):
+                return self.value
+
+        class DeadModal:
+            def __getattribute__(self, name):
+                if name in {"_running", "as_pointer"}:
+                    raise ReferenceError("StructRNA has been removed")
+                return object.__getattribute__(self, name)
+
+        region = Pointer(3, type="WINDOW")
+        area = Pointer(2, type="VIEW_3D", regions=[region])
+        window = Pointer(1)
+        key = (1, 2, 3)
+        removed_timers = []
+        timer = object()
+        canvas._ACTIVE_CANVASES[key] = DeadModal()
+        canvas._CANVAS_RESOURCES[key] = SimpleNamespace(
+            draw_handle=None,
+            timer=timer,
+            window_manager=SimpleNamespace(
+                event_timer_remove=lambda value: removed_timers.append(value)
+            ),
+            area=area,
+        )
+
+        self.assertFalse(canvas.canvas_is_open(window, area))
+        self.assertNotIn(key, canvas._ACTIVE_CANVASES)
+        self.assertNotIn(key, canvas._CANVAS_RESOURCES)
+        self.assertEqual([timer], removed_timers)
+        canvas._SUSPENDED_CANVASES[key] = object()
+        self.assertFalse(canvas.canvas_is_open(window, area))
+        canvas._SUSPENDED_CANVASES.pop(key, None)
+
+    def test_include_manual_label_and_warning_detail_helpers_are_explicit(self):
+        self.extension.register()
+        canvas = importlib.import_module("adaptive_atlas.operators.canvas")
+        editor_canvas = importlib.import_module("adaptive_atlas.editor.canvas")
+        analysis = importlib.import_module("adaptive_atlas.editor.analysis")
+
+        self.assertEqual(
+            ("Include Manual", False),
+            canvas._include_manual_button_state(False),
+        )
+        self.assertEqual(
+            ("Include Manual", True),
+            canvas._include_manual_button_state(True),
+        )
+        lines = editor_canvas.validation_issue_detail_lines(
+            (
+                analysis.ValidationIssue(
+                    "OBJECT_REGION_MISMATCH",
+                    "Object 'Crate' references a missing region.",
+                ),
+            ),
+            width=32,
+            max_lines=3,
+        )
+        self.assertIn("missing region", " ".join(lines))
+
+    def test_history_sync_quiesces_before_stale_view_layer_access(self):
+        self.extension.register()
+        canvas = importlib.import_module("adaptive_atlas.operators.canvas")
+        key = (11, 22, 33)
+        session = canvas._CanvasHistorySession(
+            key=key,
+            screen_pointer=44,
+            scene_name="Scene",
+        )
+        self.assertEqual(
+            ((11, 22, 33), 44, "Scene"),
+            (session.key, session.screen_pointer, session.scene_name),
+        )
+        self.assertTrue(
+            all(
+                isinstance(value, (int, str, tuple))
+                for value in (
+                    session.key,
+                    session.screen_pointer,
+                    session.scene_name,
+                )
+            )
+        )
+
+        modal = canvas.ADAPTIVEATLAS_OT_canvas_modal()
+        modal._key = key
+        modal._running = True
+        canvas._ACTIVE_CANVASES[key] = modal
+        canvas._CANVAS_HISTORY_SESSIONS[key] = session
+        try:
+            canvas._history_pre()
+            self.assertTrue(canvas._HISTORY_TRANSITION_ACTIVE)
+            self.assertNotIn(key, canvas._ACTIVE_CANVASES)
+            self.assertIs(session, canvas._HISTORY_RESTORE_PENDING[key])
+
+            # The retired pre-undo modal exits before consulting context or a
+            # retained ViewLayer, even if such access would already be stale.
+            self.assertEqual(
+                {"CANCELLED"},
+                modal._modal_impl(None, None),
+            )
+            canvas._history_post()
+            self.assertFalse(canvas._HISTORY_TRANSITION_ACTIVE)
+        finally:
+            canvas._ACTIVE_CANVASES.pop(key, None)
+            canvas._CANVAS_HISTORY_SESSIONS.pop(key, None)
+            canvas._HISTORY_RESTORE_PENDING.pop(key, None)
+
+    def test_blender_history_handlers_restore_atlas_authoritative_state(self):
+        self.extension.register()
+        canvas = importlib.import_module("adaptive_atlas.operators.canvas")
+        allocation = importlib.import_module("adaptive_atlas.operators.allocation")
+        operators = importlib.import_module("adaptive_atlas.operators")
+        allocator_module = importlib.import_module("adaptive_atlas.core.allocator")
+
+        scene = _Scene()
+        owner = _Object("Owner")
+        scene.objects = [owner]
+        owner.adaptive_atlas.enabled = True
+        owner.adaptive_atlas.requested_resolution = 128
+        self.assertTrue(operators.initialize_atlas_project(scene)[0])
+        self.assertTrue(allocation.run_scene_pack(scene)[0])
+        self.assertTrue(allocation.set_objects_allocation_mode(scene, (owner,), "MANUAL")[0])
+        self.assertTrue(allocation.set_objects_locked(scene, (owner,), True)[0])
+
+        authoritative = (
+            scene.adaptive_atlas.region_state_json,
+            owner.adaptive_atlas.allocation_id,
+            owner.adaptive_atlas.enabled,
+            owner.adaptive_atlas.requested_resolution,
+            owner.adaptive_atlas.allocation_mode,
+            owner.adaptive_atlas.locked,
+            owner.adaptive_atlas.assigned_region_id,
+            owner.adaptive_atlas.allocation_state,
+        )
+        canvas._history_pre(scene)
+
+        # Simulate the Atlas fields supplied by a Blender-global undo restore.
+        reverted = allocator_module.HierarchicalAtlasAllocator(2048, 32, 256)
+        scene.adaptive_atlas.region_state_json = reverted.to_json()
+        owner.adaptive_atlas.enabled = False
+        owner.adaptive_atlas.requested_resolution = 64
+        owner.adaptive_atlas.allocation_mode = "AUTO"
+        owner.adaptive_atlas.locked = False
+        owner.adaptive_atlas.assigned_x = -1
+        owner.adaptive_atlas.assigned_y = -1
+        owner.adaptive_atlas.assigned_width = 0
+        owner.adaptive_atlas.assigned_height = 0
+        owner.adaptive_atlas.assigned_region_id = ""
+        owner.adaptive_atlas.allocation_state = "UNALLOCATED"
+
+        canvas._history_post(scene)
+        self.assertEqual(
+            authoritative,
+            (
+                scene.adaptive_atlas.region_state_json,
+                owner.adaptive_atlas.allocation_id,
+                owner.adaptive_atlas.enabled,
+                owner.adaptive_atlas.requested_resolution,
+                owner.adaptive_atlas.allocation_mode,
+                owner.adaptive_atlas.locked,
+                owner.adaptive_atlas.assigned_region_id,
+                owner.adaptive_atlas.allocation_state,
+            ),
+        )
+
+    def test_locked_pack_modal_preflight_is_noop_and_keeps_editor_alive(self):
+        self.extension.register()
+        canvas = importlib.import_module("adaptive_atlas.operators.canvas")
+        allocation = importlib.import_module("adaptive_atlas.operators.allocation")
+        operators = importlib.import_module("adaptive_atlas.operators")
+        scene = _Scene()
+        locked = _Object("Locked")
+        locked.selected = True
+        scene.objects = [locked]
+        locked.adaptive_atlas.enabled = True
+        locked.adaptive_atlas.requested_resolution = 128
+        self.assertTrue(operators.initialize_atlas_project(scene)[0])
+        self.assertTrue(allocation.run_scene_pack(scene)[0])
+        self.assertTrue(allocation.set_objects_locked(scene, (locked,), True)[0])
+        before = (
+            scene.adaptive_atlas.region_state_json,
+            locked.adaptive_atlas.assigned_region_id,
+            locked.adaptive_atlas.locked,
+        )
+        layer_objects = _LayerObjects([locked])
+        layer_objects.active = locked
+        area = SimpleNamespace(tag_redraw=lambda: None)
+        context = SimpleNamespace(
+            scene=scene,
+            view_layer=SimpleNamespace(objects=layer_objects),
+            area=area,
+        )
+        messages = []
+        controller = SimpleNamespace(
+            apply_project_action_result=(
+                lambda success, message: messages.append((success, message))
+            )
+        )
+        modal = canvas.ADAPTIVEATLAS_OT_canvas_modal()
+        modal._running = True
+
+        self.assertFalse(
+            modal._preflight_modal_mutation("PACK", controller, context)
+        )
+        self.assertTrue(modal._running)
+        self.assertEqual(
+            [(False, allocation.NO_MOVABLE_PACK_MESSAGE)],
+            messages,
+        )
+        self.assertEqual(
+            before,
+            (
+                scene.adaptive_atlas.region_state_json,
+                locked.adaptive_atlas.assigned_region_id,
+                locked.adaptive_atlas.locked,
+            ),
+        )
+
+    def test_confirmation_invoke_routes_before_any_batch_mutation(self):
+        self.extension.register()
+        allocation = importlib.import_module("adaptive_atlas.operators.allocation")
+        preferences_module = importlib.import_module("adaptive_atlas.preferences")
+        objects = [_Object("A"), _Object("B")]
+        for index, obj in enumerate(objects):
+            data = obj.adaptive_atlas
+            data.enabled = True
+            data.requested_resolution = 128
+            data.allocation_state = "ALLOCATED"
+            data.assigned_x = index * 128
+            data.assigned_y = 0
+            data.assigned_width = 128
+            data.assigned_height = 128
+        preferences = preferences_module.ADAPTIVEATLAS_AP_preferences()
+        calls = []
+        context = SimpleNamespace(
+            scene=SimpleNamespace(),
+            selected_objects=objects,
+            preferences=SimpleNamespace(
+                addons={
+                    preferences_module.base_package: SimpleNamespace(
+                        preferences=preferences,
+                    )
+                }
+            ),
+            window_manager=SimpleNamespace(
+                invoke_props_dialog=lambda operator: calls.append(operator) or {"RUNNING_MODAL"}
+            ),
+        )
+        before = tuple(obj.adaptive_atlas.requested_resolution for obj in objects)
+
+        resolution = allocation.ADAPTIVEATLAS_OT_set_batch_resolution()
+        resolution.value = 256
+        self.assertEqual({"RUNNING_MODAL"}, resolution.invoke(context, None))
+        self.assertEqual(before, tuple(obj.adaptive_atlas.requested_resolution for obj in objects))
+
+        participation = allocation.ADAPTIVEATLAS_OT_set_participation()
+        participation.enabled = False
+        self.assertEqual({"RUNNING_MODAL"}, participation.invoke(context, None))
+        self.assertEqual(2, len(calls))
+
+        original_resolution = allocation.set_objects_resolution
+        original_participation = allocation.set_objects_participating
+        try:
+            allocation.set_objects_resolution = lambda *_args, **_kwargs: (True, "changed")
+            allocation.set_objects_participating = lambda *_args, **_kwargs: (True, "changed")
+            resolution.dont_ask_again = True
+            self.assertEqual({"FINISHED"}, resolution.execute(context))
+            self.assertFalse(preferences.confirm_batch_resolution_changes)
+            participation.dont_ask_again = True
+            self.assertEqual({"FINISHED"}, participation.execute(context))
+            self.assertFalse(preferences.confirm_removing_objects)
+        finally:
+            allocation.set_objects_resolution = original_resolution
+            allocation.set_objects_participating = original_participation
+
+        preferences.confirm_batch_resolution_changes = True
+        preferences.confirm_removing_objects = True
+        self.assertTrue(preferences.confirm_batch_resolution_changes)
+        self.assertTrue(preferences.confirm_removing_objects)
 
     def test_canvas_editor_action_buttons_dispatch_and_redraw(self):
         self.extension.register()
@@ -276,10 +679,17 @@ class PropertyModelTests(unittest.TestCase):
             perform_selected_allocation_action=(
                 lambda action, active_object=None: calls.append(action)
             ),
-            activate_from_layout=(
-                lambda *_args, **_kwargs: calls.append("ACTIVATE")
+            select_from_layout=(
+                lambda *_args, **_kwargs: (
+                    calls.append("SELECT")
+                    or SimpleNamespace(region_id=snapshot.visible_regions[0].region_id)
+                )
             ),
-            select_from_layout=lambda *_args, **_kwargs: calls.append("SELECT"),
+            bridge=SimpleNamespace(
+                find_region=lambda _region_id: snapshot.visible_regions[0]
+            ),
+            toggle_include_manual=lambda: None,
+            validate_atlas=lambda: None,
         )
 
         class RedrawArea:
@@ -297,7 +707,11 @@ class PropertyModelTests(unittest.TestCase):
             view_layer=view_layer,
             screen=screen,
         )
-        context = SimpleNamespace(area=area, window=window)
+        context = SimpleNamespace(
+            area=area,
+            window=window,
+            view_layer=view_layer,
+        )
         modal = canvas_module.ADAPTIVEATLAS_OT_canvas_modal()
         modal._running = True
         modal._key = (0, 0, 0)
@@ -311,7 +725,8 @@ class PropertyModelTests(unittest.TestCase):
         modal._matches_owner = lambda _context: True
         modal._owner_still_exists = lambda: True
         modal._refresh_snapshot = lambda _context: (controller, snapshot)
-        modal._run_project_action = lambda _controller, action: calls.append(action)
+        modal._preflight_modal_mutation = lambda _action, _controller, _context: True
+        modal._run_mutation = lambda _context, action: calls.append(action)
 
         for action in (
             "BACK",
@@ -323,7 +738,10 @@ class PropertyModelTests(unittest.TestCase):
             "UNLOCK",
             "FREE",
             "PACK",
-            "REPACK",
+            "PACK_ALL",
+            "INCLUDE_MANUAL",
+            "VALIDATE",
+            "EXPAND",
         ):
             mouse_x, mouse_y = buttons[action].center
             result = modal.modal(
@@ -348,11 +766,11 @@ class PropertyModelTests(unittest.TestCase):
                 "UNLOCK",
                 "FREE",
                 "PACK",
-                "REPACK",
+                "PACK_ALL",
             ],
             calls,
         )
-        self.assertEqual(10, area.redraws)
+        self.assertEqual(13, area.redraws)
 
         cell_center = snapshot.layout.visible_cell_rects[0].screen_rect.center
         first_press = modal.modal(
@@ -377,9 +795,9 @@ class PropertyModelTests(unittest.TestCase):
         )
         self.assertEqual({"RUNNING_MODAL"}, first_press)
         self.assertEqual({"RUNNING_MODAL"}, second_press)
-        self.assertEqual(["SELECT", "ACTIVATE"], calls[-2:])
+        self.assertEqual(["SELECT", "ASSIGN"], calls[-2:])
 
-        action_count = calls.count("ACTIVATE")
+        action_count = calls.count("ASSIGN")
         modal.modal(
             context,
             SimpleNamespace(
@@ -389,7 +807,7 @@ class PropertyModelTests(unittest.TestCase):
                 mouse_region_y=cell_center[1],
             ),
         )
-        self.assertEqual(action_count, calls.count("ACTIVATE"))
+        self.assertEqual(action_count, calls.count("ASSIGN"))
 
         modal._last_double_action_time = 0.0
         double_click = modal.modal(
@@ -402,8 +820,8 @@ class PropertyModelTests(unittest.TestCase):
             ),
         )
         self.assertEqual({"RUNNING_MODAL"}, double_click)
-        self.assertEqual("ACTIVATE", calls[-1])
-        self.assertEqual(14, area.redraws)
+        self.assertEqual("ASSIGN", calls[-1])
+        self.assertEqual(17, area.redraws)
 
         modal._last_left_press_time = 0.0
         modal._last_left_press_region_id = ""
@@ -584,10 +1002,13 @@ class PropertyModelTests(unittest.TestCase):
         event_calls = []
         controller = SimpleNamespace(
             select_from_layout=(
-                lambda *_args, **_kwargs: event_calls.append("SELECT")
+                lambda *_args, **_kwargs: (
+                    event_calls.append("SELECT")
+                    or SimpleNamespace(region_id=snapshot.visible_regions[0].region_id)
+                )
             ),
-            activate_from_layout=(
-                lambda *_args, **_kwargs: event_calls.append("ACTIVATE")
+            bridge=SimpleNamespace(
+                find_region=lambda _region_id: snapshot.visible_regions[0]
             ),
             perform_selected_allocation_action=(
                 lambda action, active_object=None: event_calls.append(action)
@@ -611,6 +1032,7 @@ class PropertyModelTests(unittest.TestCase):
             modal._timer = None
             modal._draw_handle = None
             modal._refresh_snapshot = lambda _context: (controller, snapshot)
+            modal._run_mutation = lambda _context, action: event_calls.append(action)
             return modal
 
         restore_calls = []
@@ -628,6 +1050,9 @@ class PropertyModelTests(unittest.TestCase):
         canvas_module._SUSPENDED_CANVASES.clear()
         canvas_module._invoke_canvas_restore = fake_restore
         canvas_module._ACTIVE_CANVASES[key] = new_modal()
+        bpy = sys.modules["bpy"]
+        previous_context = getattr(bpy, "context", None)
+        bpy.context = SimpleNamespace(window_manager=window_manager)
         try:
             for cycle in range(3):
                 window.screen = away_screen
@@ -648,9 +1073,11 @@ class PropertyModelTests(unittest.TestCase):
                 restored_modal = canvas_module._ACTIVE_CANVASES[key]
                 owner_context = SimpleNamespace(
                     window=window,
+                    screen=owner_screen,
                     area=owner_area,
                     region=owner_region,
                     scene=scene,
+                    view_layer=view_layer,
                 )
                 if cycle == 0:
                     rect = snapshot.layout.visible_cell_rects[0].screen_rect
@@ -670,7 +1097,7 @@ class PropertyModelTests(unittest.TestCase):
                         mouse_region_x=rect.center[0],
                         mouse_region_y=rect.center[1],
                     )
-                    expected_event = "ACTIVATE"
+                    expected_event = "ASSIGN"
                 else:
                     rect = next(
                         item.screen_rect
@@ -689,7 +1116,7 @@ class PropertyModelTests(unittest.TestCase):
                     restored_modal.modal(owner_context, event),
                 )
                 self.assertEqual(expected_event, event_calls[-1])
-                self.assertEqual(cycle + 1, len(event_calls))
+                self.assertEqual((1, 3, 4)[cycle], len(event_calls))
                 self.assertEqual(
                     expected_state,
                     (
@@ -707,8 +1134,12 @@ class PropertyModelTests(unittest.TestCase):
             canvas_module._invoke_canvas_restore = original_restore
             canvas_module._ACTIVE_CANVASES.clear()
             canvas_module._SUSPENDED_CANVASES.clear()
+            if previous_context is None:
+                delattr(bpy, "context")
+            else:
+                bpy.context = previous_context
 
-    def test_blender_acceptance_0_2_8_helper_passes_automated_checks(self):
+    def test_blender_acceptance_0_2_9_helper_passes_automated_checks(self):
         self.extension.register()
         scene = _Scene()
         obj = _Object("Acceptance Owner")
@@ -724,8 +1155,9 @@ class PropertyModelTests(unittest.TestCase):
         allocation_module = importlib.import_module(
             "adaptive_atlas.operators.allocation"
         )
-        pack_context = SimpleNamespace(scene=scene)
-        pack_operator = allocation_module.ADAPTIVEATLAS_OT_pack_allocations()
+        pack_context = SimpleNamespace(scene=scene, selected_objects=[obj])
+        pack_operator = allocation_module.ADAPTIVEATLAS_OT_pack_all()
+        pack_operator.include_manual = False
         self.assertEqual({"FINISHED"}, pack_operator.execute(pack_context))
         layer_objects = _LayerObjects((obj,))
         layer_objects.active = obj
@@ -738,7 +1170,7 @@ class PropertyModelTests(unittest.TestCase):
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_2_8.py"
+            / "blender_acceptance_0_2_9.py"
         )
         spec = importlib.util.spec_from_file_location(
             "adaptive_atlas_acceptance_0_2_8",
@@ -775,7 +1207,7 @@ class PropertyModelTests(unittest.TestCase):
         ))
 
         self.assertFalse(object_b.adaptive_atlas.enabled)
-        self.assertEqual(0, object_b.adaptive_atlas.requested_resolution)
+        self.assertEqual(256, object_b.adaptive_atlas.requested_resolution)
         self.assertFalse(object_b.adaptive_atlas.locked)
         self.assertEqual((-1, -1, 0, 0), (
             object_b.adaptive_atlas.assigned_x,
@@ -800,6 +1232,26 @@ class PropertyModelTests(unittest.TestCase):
             available_requested_resolutions(2048, 32),
         )
 
+    def test_requested_resolution_menu_is_numeric_only(self):
+        self.extension.register()
+        ui = importlib.import_module("adaptive_atlas.ui")
+        labels = []
+
+        class Layout:
+            operator_context = ""
+
+            def operator(self, _identifier, *, text, **_kwargs):
+                labels.append(text)
+                return SimpleNamespace(value=None)
+
+        menu = ui.ADAPTIVEATLAS_MT_object_resolution()
+        menu.layout = Layout()
+        scene = _Scene()
+        menu.draw(SimpleNamespace(scene=scene))
+        self.assertTrue(labels)
+        self.assertTrue(all(label.isdigit() for label in labels))
+        self.assertNotIn("Auto", labels)
+
     def test_retrofit_properties_are_independent_and_persistent_structures(self):
         self.extension.register()
         scene = _Scene()
@@ -821,6 +1273,122 @@ class PropertyModelTests(unittest.TestCase):
             "region:r.0.3",
             obj.adaptive_atlas.assigned_region_id,
         )
+
+    def test_schema_1_migration_preserves_layout_and_prior_pack_mobility(self):
+        self.extension.register()
+        scene = _Scene()
+        obj = _Object("Legacy Owner")
+        scene.objects = [obj]
+        obj.selected = True
+        obj.adaptive_atlas.enabled = True
+        obj.adaptive_atlas.requested_resolution = 256
+        context = SimpleNamespace(
+            scene=scene,
+            object=obj,
+            selected_objects=[obj],
+        )
+        operators = importlib.import_module("adaptive_atlas.operators")
+        allocation = importlib.import_module("adaptive_atlas.operators.allocation")
+        properties = importlib.import_module("adaptive_atlas.properties")
+        self.assertEqual({"FINISHED"}, operators.ADAPTIVEATLAS_OT_initialize().execute(context))
+        pack_all = allocation.ADAPTIVEATLAS_OT_pack_all()
+        pack_all.include_manual = False
+        self.assertEqual({"FINISHED"}, pack_all.execute(context))
+        before = (
+            scene.adaptive_atlas.region_state_json,
+            obj.adaptive_atlas.assigned_region_id,
+            obj.adaptive_atlas.assigned_x,
+            obj.adaptive_atlas.assigned_y,
+            obj.adaptive_atlas.assigned_width,
+            obj.adaptive_atlas.locked,
+        )
+
+        scene.adaptive_atlas.project_data_schema_version = 1
+        obj.adaptive_atlas.allocation_mode = "MANUAL"
+        success, _message = properties.migrate_project_schema(scene)
+
+        self.assertTrue(success)
+        self.assertEqual(3, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual("AUTO", obj.adaptive_atlas.allocation_mode)
+        self.assertEqual(
+            before,
+            (
+                scene.adaptive_atlas.region_state_json,
+                obj.adaptive_atlas.assigned_region_id,
+                obj.adaptive_atlas.assigned_x,
+                obj.adaptive_atlas.assigned_y,
+                obj.adaptive_atlas.assigned_width,
+                obj.adaptive_atlas.locked,
+            ),
+        )
+
+    def test_schema_2_legacy_auto_resolution_migrates_without_moving(self):
+        self.extension.register()
+        scene = _Scene()
+        allocated = _Object("Allocated Legacy Auto")
+        unallocated = _Object("Unallocated Legacy Auto")
+        scene.objects = [allocated, unallocated]
+        for obj in scene.objects:
+            obj.adaptive_atlas.enabled = True
+            obj.adaptive_atlas.requested_resolution = 256
+        context = SimpleNamespace(
+            scene=scene,
+            object=allocated,
+            selected_objects=[allocated],
+        )
+        operators = importlib.import_module("adaptive_atlas.operators")
+        allocation = importlib.import_module("adaptive_atlas.operators.allocation")
+        properties = importlib.import_module("adaptive_atlas.properties")
+        self.assertEqual({"FINISHED"}, operators.ADAPTIVEATLAS_OT_initialize().execute(context))
+        pack = allocation.ADAPTIVEATLAS_OT_pack_allocations()
+        pack.include_manual = False
+        self.assertEqual({"FINISHED"}, pack.execute(context))
+        allocated.adaptive_atlas.allocation_mode = "MANUAL"
+        allocated.adaptive_atlas.requested_resolution = 0
+        unallocated.adaptive_atlas.requested_resolution = 0
+        scene.adaptive_atlas.project_data_schema_version = 2
+        before = (
+            scene.adaptive_atlas.region_state_json,
+            allocated.adaptive_atlas.assigned_region_id,
+            allocated.adaptive_atlas.assigned_x,
+            allocated.adaptive_atlas.assigned_y,
+            allocated.adaptive_atlas.locked,
+        )
+
+        success, message = properties.migrate_project_schema(scene)
+
+        self.assertTrue(success, message)
+        self.assertEqual(3, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(allocated.adaptive_atlas.assigned_width, allocated.adaptive_atlas.requested_resolution)
+        self.assertEqual(scene.adaptive_atlas.default_cell_size, unallocated.adaptive_atlas.requested_resolution)
+        self.assertEqual("MANUAL", allocated.adaptive_atlas.allocation_mode)
+        self.assertEqual(
+            before,
+            (
+                scene.adaptive_atlas.region_state_json,
+                allocated.adaptive_atlas.assigned_region_id,
+                allocated.adaptive_atlas.assigned_x,
+                allocated.adaptive_atlas.assigned_y,
+                allocated.adaptive_atlas.locked,
+            ),
+        )
+
+    def test_failed_schema_migration_leaves_original_project_data_intact(self):
+        self.extension.register()
+        scene = _Scene()
+        obj = _Object("Invalid Legacy Owner")
+        scene.objects = [obj]
+        obj.adaptive_atlas.allocation_mode = "BROKEN"
+        scene.adaptive_atlas.project_data_schema_version = 1
+        before_json = scene.adaptive_atlas.region_state_json
+        properties = importlib.import_module("adaptive_atlas.properties")
+
+        success, _message = properties.migrate_project_schema(scene)
+
+        self.assertFalse(success)
+        self.assertEqual(1, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual("BROKEN", obj.adaptive_atlas.allocation_mode)
+        self.assertEqual(before_json, scene.adaptive_atlas.region_state_json)
 
     def test_atlas_size_change_clamps_an_invalid_default_to_smallest_valid(self):
         self.extension.register()
@@ -911,7 +1479,7 @@ class PropertyModelTests(unittest.TestCase):
         self.assertEqual(owner_uuid, data.allocation_id)
         self.assertTrue(data.enabled)
         self.assertEqual(256, data.requested_resolution)
-        self.assertEqual("AUTOMATIC", data.allocation_mode)
+        self.assertEqual("AUTO", data.allocation_mode)
         self.assertFalse(data.locked)
         self.assertEqual("", data.assigned_region_id)
         self.assertEqual(
@@ -1028,44 +1596,38 @@ class PropertyModelTests(unittest.TestCase):
             ),
         )
 
-    def test_inspector_operators_drive_bridge_and_persistent_hierarchy(self):
+    def test_retired_inspector_operators_leave_backend_controller_available(self):
         self.extension.register()
         scene = _Scene()
         scene.objects = []
-        context = SimpleNamespace(scene=scene, object=None)
-        operator_module = importlib.import_module("adaptive_atlas.operators")
         inspector_module = importlib.import_module(
             "adaptive_atlas.operators.inspector"
         )
         editor_module = importlib.import_module("adaptive_atlas.editor")
-
-        initialize = operator_module.ADAPTIVEATLAS_OT_initialize()
-        self.assertEqual({"FINISHED"}, initialize.execute(context))
+        operator_module = importlib.import_module("adaptive_atlas.operators")
+        self.assertEqual((), inspector_module.INSPECTOR_OPERATOR_CLASSES)
+        self.assertFalse(
+            hasattr(inspector_module, "ADAPTIVEATLAS_OT_inspector_region_action")
+        )
+        success, _message = operator_module.initialize_atlas_project(scene)
+        self.assertTrue(success)
         controller = editor_module.RegionInspectorController(scene)
         selected_256 = controller.snapshot().selected_region.region_id
 
-        split = inspector_module.ADAPTIVEATLAS_OT_inspector_region_action()
-        split.action = "SPLIT"
-        self.assertEqual({"FINISHED"}, split.execute(context))
+        self.assertTrue(controller.perform_region_action("SPLIT").success)
         self.assertEqual(
             "SPLIT",
             controller.snapshot().selected_region.structural_state.value,
         )
 
-        enter = inspector_module.ADAPTIVEATLAS_OT_inspector_navigate()
-        enter.action = "ENTER"
-        self.assertEqual({"FINISHED"}, enter.execute(context))
+        self.assertTrue(controller.enter_selected().success)
         self.assertEqual(selected_256, controller.state.view_region_id)
         self.assertEqual(4, len(controller.snapshot().visible_regions))
 
-        back = inspector_module.ADAPTIVEATLAS_OT_inspector_navigate()
-        back.action = "BACK"
-        self.assertEqual({"FINISHED"}, back.execute(context))
+        self.assertTrue(controller.back().success)
         self.assertEqual("", controller.state.view_region_id)
 
-        merge = inspector_module.ADAPTIVEATLAS_OT_inspector_region_action()
-        merge.action = "MERGE"
-        self.assertEqual({"FINISHED"}, merge.execute(context))
+        self.assertTrue(controller.perform_region_action("MERGE").success)
         self.assertEqual(
             "FREE",
             controller.snapshot().selected_region.structural_state.value,

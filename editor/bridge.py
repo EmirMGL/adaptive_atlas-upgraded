@@ -17,6 +17,7 @@ from ..core.allocator import (
     AtlasNode,
     HierarchicalAtlasAllocator,
 )
+from ..core.constants import available_requested_resolutions
 from ..utils.property_sync import set_locked_without_callback
 
 
@@ -355,10 +356,11 @@ class BlenderRegionBridge:
                 path_node.size <= allocator.default_cell_size
                 or path_node.region_id == region_id
             ):
+                record = self._record(allocator, path_node)
                 breadcrumbs.append(
                     BreadcrumbItem(
                         path_node.region_id,
-                        f"{path_node.size} Region",
+                        f"Cell {record.cell_number} ({path_node.size})",
                         path_node.size,
                     )
                 )
@@ -475,6 +477,15 @@ class BlenderRegionBridge:
             )
         if data.locked:
             return self._failure(target_region_id, "Object allocation is locked.")
+        requested_size = int(data.requested_resolution)
+        if requested_size not in available_requested_resolutions(
+            int(self._project.atlas_size),
+            int(self._project.minimum_region_size),
+        ):
+            return self._failure(
+                target_region_id,
+                "Object must use a valid explicit numeric resolution.",
+            )
 
         owner_uuid = data.allocation_id.strip()
         if owner_uuid:
@@ -507,11 +518,6 @@ class BlenderRegionBridge:
                 target_region_id,
                 "Object allocation metadata does not match the hierarchy.",
             )
-        requested_size = (
-            target.size
-            if int(data.requested_resolution) == 0
-            else int(data.requested_resolution)
-        )
         owner_uuid = owner_uuid or uuid.uuid4().hex
         placement = allocator.place_owner_at_region(
             owner_uuid,
@@ -552,12 +558,7 @@ class BlenderRegionBridge:
         data = obj.adaptive_atlas
         owner_uuid = data.allocation_id.strip() or uuid.uuid4().hex
         owned_regions = allocator.find_owner_regions(owner_uuid)
-        target = allocator.find_region(target_region_id)
-        requested_size = (
-            target.size
-            if int(data.requested_resolution) == 0
-            else int(data.requested_resolution)
-        )
+        requested_size = int(data.requested_resolution)
         result = allocator.place_owner_at_region(
             owner_uuid,
             target_region_id,
@@ -600,11 +601,9 @@ class BlenderRegionBridge:
         )
         try:
             data.allocation_id = owner_uuid
-            data.allocation_mode = (
-                "AUTOMATIC"
-                if int(data.requested_resolution) == 0
-                else "MANUAL"
-            )
+            # A deliberate editor Assign/Move is authoritative manual
+            # placement.  Change policy only after placement has validated.
+            data.allocation_mode = "MANUAL"
             data.assigned_x = rectangle.x
             data.assigned_y = rectangle.y
             data.assigned_width = rectangle.width

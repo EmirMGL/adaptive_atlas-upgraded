@@ -1479,15 +1479,15 @@ class HierarchicalAtlasAllocator:
         )
 
 
-def repack_with_locked(
+def pack_with_fixed_allocations(
     atlas_size: int,
     minimum_size: int,
-    unlocked_requests: Iterable[AllocationRequest],
-    locked_allocations: Iterable[AllocationRect],
+    movable_requests: Iterable[AllocationRequest],
+    fixed_allocations: Iterable[AllocationRect],
     default_cell_size: int | None = None,
 ) -> PackResult:
-    """Build a candidate layout while preserving every locked rectangle exactly."""
-    locked = tuple(locked_allocations)
+    """Build a candidate while preserving every fixed rectangle and lock flag."""
+    fixed = tuple(fixed_allocations)
     try:
         allocator = HierarchicalAtlasAllocator(
             atlas_size,
@@ -1507,21 +1507,21 @@ def repack_with_locked(
             ),
         )
 
-    locked_failures = validate_locked_allocations(
-        locked,
+    fixed_failures = validate_locked_allocations(
+        fixed,
         atlas_size,
         minimum_size,
     )
-    if locked_failures:
+    if fixed_failures:
         return PackResult(
             success=False,
-            allocations=locked,
-            failures=locked_failures,
+            allocations=fixed,
+            failures=fixed_failures,
         )
 
     failures: list[AllocationFailure] = []
     for rect in sorted(
-        locked,
+        fixed,
         key=lambda item: (-item.width, item.allocation_id),
     ):
         result = allocator.reserve(rect)
@@ -1536,7 +1536,7 @@ def repack_with_locked(
         )
 
     ordered_requests = sorted(
-        unlocked_requests,
+        movable_requests,
         key=lambda request: (-request.size, request.allocation_id),
     )
     for request in ordered_requests:
@@ -1569,4 +1569,21 @@ def repack_with_locked(
         allocations=allocations,
         failures=tuple(failures),
         region_state_json=allocator.to_json() if not failures else "",
+    )
+
+
+def repack_with_locked(
+    atlas_size: int,
+    minimum_size: int,
+    unlocked_requests: Iterable[AllocationRequest],
+    locked_allocations: Iterable[AllocationRect],
+    default_cell_size: int | None = None,
+) -> PackResult:
+    """Compatibility helper preserving every locked rectangle exactly."""
+    return pack_with_fixed_allocations(
+        atlas_size,
+        minimum_size,
+        unlocked_requests,
+        locked_allocations,
+        default_cell_size=default_cell_size,
     )

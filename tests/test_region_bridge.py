@@ -42,7 +42,7 @@ def _allocation_data(
         allocation_id=allocation_id,
         owner_type="OBJECT",
         requested_resolution=128,
-        allocation_mode="AUTOMATIC",
+        allocation_mode="AUTO",
         locked=locked,
         assigned_x=rectangle[0],
         assigned_y=rectangle[1],
@@ -117,7 +117,7 @@ class BlenderRegionBridgeTests(unittest.TestCase):
 
         breadcrumbs = bridge.get_breadcrumb_path(child.region_id)
         self.assertEqual(
-            ["Atlas 2048", "256 Region", "128 Region"],
+            ["Atlas 2048", "Cell 57 (256)", "Cell 225 (128)"],
             [item.label for item in breadcrumbs],
         )
         self.assertEqual(project_before, scene.adaptive_atlas.__dict__)

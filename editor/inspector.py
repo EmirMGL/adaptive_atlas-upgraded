@@ -80,6 +80,7 @@ class RegionInspectorController:
             )
         self.state.selected_region_id = region_id
         self.state.status_message = "Region selected."
+        self.state.status_severity = "INFO"
         self.state.request_refresh()
         return BridgeActionResult(True, "Region selected.", region_id)
 
@@ -105,6 +106,7 @@ class RegionInspectorController:
         self.state.selected_region_id = ""
         child_snapshot = self.snapshot()
         self.state.status_message = "Entered split region."
+        self.state.status_severity = "INFO"
         self.state.request_refresh()
         return BridgeActionResult(
             True,
@@ -136,6 +138,7 @@ class RegionInspectorController:
         self.state.selected_region_id = current_id
         self.snapshot()
         self.state.status_message = "Moved back one hierarchy level."
+        self.state.status_severity = "INFO"
         self.state.request_refresh()
         return BridgeActionResult(
             True,
@@ -185,6 +188,7 @@ class RegionInspectorController:
 
         result = operation(selected.region_id)
         self.state.status_message = result.message
+        self.state.status_severity = "INFO" if result.success else "ERROR"
         if result.success:
             self._normalize_after_mutation()
             self.state.request_refresh()

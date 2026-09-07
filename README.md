@@ -1,13 +1,51 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.2.8 adds exact manual assignment/move, allocation controls,
-Pack/Repack integration, and workspace-tab continuity to the compact graphical
-Atlas canvas.
+atlases. Version 0.2.9 completes the first Atlas Editor milestone with
+persistent resizable geometry and theme preferences, scoped Pack/Pack All,
+batch editing, Atlas-local transactional Undo/Redo, a bounded Message Center,
+statistics, and allocator preflight validation.
 
 No UV processing,
 material processing, image creation, baking, atlas material, or optimized mesh
 output is included in this release.
+
+## 0.2.9 editor usability, batch workflows, and preflight
+
+- The Atlas Editor is draggable and resizable, supports Compact/Expanded
+  geometry, restores user preferences on reopen, and clamps safely inside its
+  owning 3D View by shifting before shrinking.
+- Editor colors and opacities are user preferences with shipped readable
+  defaults and a **Reset Atlas Editor Colors to Defaults** action.
+- Allocation Mode is the independent `AUTO`/`MANUAL` placement policy. Changing
+  it never moves an allocation. **Pack** affects selected eligible objects,
+  **Pack All** affects the complete eligible scope, **Include Manual** is a
+  transient opt-in, and locked allocations always remain fixed.
+- N-panel object controls support Mixed-aware batch Use, Resolution, Allocation
+  Mode, Lock, Unlock, Free, and Pack workflows. Material reallocation and
+  allocation removal use preference-backed confirmations.
+- Successful Atlas mutations create one Atlas-local history entry per logical
+  batch. The visible Undo/Redo controls and editor-scoped Alt+U / Alt+Shift+U
+  shortcuts do not use Blender global Undo; navigation, selection, editor
+  geometry, failures, no-ops, and personal preferences add no Atlas steps.
+- Current validation issues and the latest temporary status share a compact
+  Message indicator. Its toggle opens a bounded, severity-aware side panel
+  with deduplication and Prev/Next pages; the main editor geometry and controls
+  do not move.
+- Blender Ctrl+Z/Ctrl+Shift+Z preserve Atlas authoritative state and remain
+  separate from editor-scoped Atlas Undo/Redo.
+- Blender-linked active/selected-object highlights clear on deselection,
+  deletion, or nonparticipation without changing independent Atlas selection.
+- The editor reports allocation statistics while distinguishing raw free area
+  from usable allocatable capacity, and **Validate Atlas** checks hierarchy,
+  ownership, locks, rectangles, resolution, policy, and participation
+  consistency.
+- Persistent project schema version 3 stores Allocation Mode plus explicit
+  numeric requested-resolution semantics and migrates compatible legacy data
+  transactionally. The serialized allocator
+  hierarchy remains region-state version 1.
+- `scripts/blender_acceptance_0_2_9.py` verifies the Blender/runtime contract
+  before printing the separate short manual UI checklist.
 
 ## 0.2.8 manual assignment and editor actions
 
@@ -17,8 +55,7 @@ output is included in this release.
   selection-only and Shift-click remains multiselection.
 - Assigning an already allocated object performs the existing transactional
   MOVE operation. Manual requested resolution remains authoritative while the
-  selected location is canonically collapsed or subdivided to that size. AUTO
-  may adopt the clicked FREE leaf as its effective size while remaining AUTO.
+  selected location is canonically collapsed or subdivided to that size.
 - Locked objects and occupied targets reject without changing hierarchy or
   object metadata; occupied double-click never steals an allocation.
 - Visible **Lock**, **Unlock**, and **Free** buttons act on the selected occupied
@@ -186,7 +223,8 @@ output is included in this release.
 - Pure-Python deterministic quadtree allocation.
 - Largest-first packing, exact power-of-two sizes, structured failures,
   deallocation/collapse, fragmentation protection, and overlap validation.
-- Locked exact-coordinate reservation and transactional **Repack Unlocked**.
+- Locked exact-coordinate reservation and transactional preservation helpers
+  used internally by the artist-facing Pack/Pack All workflow.
 - Existing automatic placement order remains bottom-left deterministic. For a
   free 2048 atlas, requests 512, 256, and 128 still begin at `(0, 0)`,
   `(512, 0)`, and `(768, 0)` respectively.
@@ -246,7 +284,8 @@ V1 ownership remains one object to one square leaf. Objects now persist
 `assign_object_to_region` bridge reserves or moves an object transactionally.
 A locked allocation cannot move. Manual placement preserves an explicit
 requested resolution and canonically adapts hierarchy at the selected location;
-AUTO placement preserves AUTO mode while recording the clicked effective size.
+Every participating object uses an explicit numeric requested resolution;
+automatic packing controls location through Allocation Mode, never size.
 
 ## Coordinate convention
 
@@ -260,40 +299,17 @@ coordinates are not stored or calculated.
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.2.8.zip`.
+4. Select `adaptive_atlas-0.2.9.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-1. Install 0.2.1 separately over an existing 0.2.0 test `.blend`; confirm the
-   extension registers and previous project/object values remain readable.
-2. Open `3D View > Sidebar > Adaptive Atlas`. Confirm the labels **Atlas
-   Size**, **Default Cell Size**, **Minimum Cell Size**, and **Padding**.
-3. Set Atlas 2048, Default 256, Minimum 32; initialize. Save, close, reopen,
-   and confirm those three independent values persist.
-4. Enable mesh objects A, B, and C and request 512, 256, and 128. Pack and
-   confirm their rectangles begin at `(0,0)`, `(512,0)`, and `(768,0)` with
-   exact requested sizes and non-empty region IDs.
-5. Lock B, record its region ID and rectangle, repack, and confirm every value
-   for B remains unchanged.
-6. Add enabled objects and repack around locked regions. Confirm failures do not
-   partially rewrite any object's prior metadata.
-7. Unlock and free one selected allocation. Confirm its rectangle and region ID
-   clear while other objects remain allocated.
-8. Save/reopen and verify allocation UUIDs, assigned region IDs, pixel
-   rectangles, locks, and packed hierarchy persist.
-9. Change one project setting to a combination incompatible with the others;
-   confirm the operation reports the error rather than changing another value.
-10. Disable and re-enable the extension twice and confirm no registration errors
-    appear in Blender's system console.
-
-The ordinary-widget inspector retains its accepted split/merge/lock/free
-controls. The graphical canvas now adds manual assignment and all 0.2.8
-allocation actions while preserving the accepted object/region selection
-behavior.
-The existing object **Locked** checkbox and **Lock Selected** / **Unlock
-Selected** operators share the same transactional hierarchy update, and an
-open canvas redraws immediately after those authoritative lock changes.
+Run `scripts/blender_acceptance_0_2_9.py` first, then perform only its printed
+manual UI checks: editor drag/resize and persistence, theme/reset presentation,
+active/secondary highlights and Cell-aware breadcrumbs, scoped Pack/Pack All
+with MANUAL and locked objects, Mixed batch controls and confirmations,
+Atlas-local Undo/Redo plus separate Blender Undo safety, N-panel cleanup, and the existing editor lifecycle and
+viewport pass-through regressions.
 
 ## Automated tests
 

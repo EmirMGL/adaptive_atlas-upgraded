@@ -67,7 +67,7 @@ def _allocated_mesh(name, owner_uuid, region, *, locked=False):
             allocation_id=owner_uuid,
             owner_type="OBJECT",
             requested_resolution=region.size,
-            allocation_mode="AUTOMATIC",
+            allocation_mode="AUTO",
             locked=locked,
             assigned_x=region.x,
             assigned_y=region.y,
@@ -80,7 +80,7 @@ def _allocated_mesh(name, owner_uuid, region, *, locked=False):
     )
 
 
-def _unallocated_mesh(name, *, requested=128, mode="AUTOMATIC"):
+def _unallocated_mesh(name, *, requested=128, mode="AUTO"):
     return _SelectableMesh(
         name,
         SimpleNamespace(
@@ -677,7 +677,13 @@ class CanvasLayoutTests(unittest.TestCase):
                 "UNLOCK",
                 "FREE",
                 "PACK",
-                "REPACK",
+                "PACK_ALL",
+                "INCLUDE_MANUAL",
+                "VALIDATE",
+                "EXPAND",
+                "UNDO_ATLAS",
+                "REDO_ATLAS",
+                "MESSAGE_TOGGLE",
             },
             set(buttons),
         )
@@ -755,6 +761,7 @@ class CanvasLayoutTests(unittest.TestCase):
         self.assertTrue(moved.success)
         self.assertEqual(target_256.region_id, owner.adaptive_atlas.assigned_region_id)
         self.assertEqual(256, owner.adaptive_atlas.requested_resolution)
+        self.assertEqual("MANUAL", owner.adaptive_atlas.allocation_mode)
         after_move = HierarchicalAtlasAllocator.from_json(
             scene.adaptive_atlas.region_state_json
         )
@@ -896,25 +903,28 @@ class CanvasLayoutTests(unittest.TestCase):
             restored.find_node("other").region_id,
         )
 
-    def test_auto_placement_adopts_clicked_leaf_and_remains_auto(self):
+    def test_legacy_auto_resolution_is_rejected_without_mutation(self):
         allocator = HierarchicalAtlasAllocator(256, 32, 256)
         parent = allocator.root
         self.assertTrue(allocator.split_region(parent.region_id).success)
         target = allocator.get_children(parent.region_id)[0]
         scene = _scene(allocator)
-        owner = _unallocated_mesh("Auto Object", requested=0, mode="AUTOMATIC")
+        owner = _unallocated_mesh("Auto Object", requested=0, mode="AUTO")
         scene.objects.append(owner)
 
+        before = scene.adaptive_atlas.region_state_json
         result = AtlasCanvasController(scene, EditorState()).bridge.assign_object(
             owner,
             target.region_id,
         )
 
-        self.assertTrue(result.success)
+        self.assertFalse(result.success)
+        self.assertIn("explicit numeric resolution", result.message)
         self.assertEqual(0, owner.adaptive_atlas.requested_resolution)
-        self.assertEqual("AUTOMATIC", owner.adaptive_atlas.allocation_mode)
-        self.assertEqual(128, owner.adaptive_atlas.assigned_width)
-        self.assertEqual(target.region_id, owner.adaptive_atlas.assigned_region_id)
+        self.assertEqual("AUTO", owner.adaptive_atlas.allocation_mode)
+        self.assertEqual(0, owner.adaptive_atlas.assigned_width)
+        self.assertEqual("", owner.adaptive_atlas.assigned_region_id)
+        self.assertEqual(before, scene.adaptive_atlas.region_state_json)
 
     def test_manual_collapse_rejects_locked_and_conflicted_subtrees_cleanly(self):
         for condition in ("LOCKED", "CONFLICT"):
@@ -1067,7 +1077,7 @@ class CanvasLayoutTests(unittest.TestCase):
             {record.region_id for record in children_128.visible_regions},
         )
         self.assertEqual(
-            ["Atlas 512", "256 Region"],
+            ["Atlas 512", "Cell 2 (256)"],
             [item.label for item in children_128.breadcrumbs],
         )
         self.assertEqual(
@@ -1119,7 +1129,7 @@ class CanvasLayoutTests(unittest.TestCase):
             all(item.size == 64 for item in children_64.visible_regions)
         )
         self.assertEqual(
-            ["Atlas 512", "256 Region", "128 Region"],
+            ["Atlas 512", "Cell 2 (256)", "Cell 7 (128)"],
             [item.label for item in children_64.breadcrumbs],
         )
 
