@@ -1,11 +1,26 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.3.2 generates a dedicated `AdaptiveAtlasUV` layer from the
-accepted 0.3.1 Source UV analysis and the authoritative Atlas allocation.
+atlases. Version 0.3.3 derives exact normalized UV boundaries from canonical
+pixel allocations and keeps generated coordinates inside those boundaries.
 
-Legacy Padding is ignored by UV placement. Material processing, image creation,
-baking, atlas material, and optimized mesh output remain absent.
+Legacy Padding remains stored only for backward compatibility; it is hidden
+from the normal UI and ignored by UV placement. Material processing, image
+creation, baking, atlas material, and optimized mesh output remain absent.
+
+## 0.3.3 exact pixel-to-UV conversion
+
+- Canonical integer allocation corners are converted directly to normalized UV
+  corners; adjacent allocations therefore share exactly the same boundary.
+- Source 0 and 1 endpoints map to the exact allocation minimum and maximum,
+  while all interior coordinates retain the accepted 0.3.2 proportional
+  direct mapping.
+- Complete 512, 256, 128, 64, and 32 pixel regions are covered without inset,
+  padding, overlap, normalization, fitting, centering, or island repacking.
+- The artist-facing Padding control has been removed. The legacy stored value
+  remains schema-compatible and has zero effect on allocation or UV math.
+- `scripts/blender_acceptance_0_3_3.py` verifies the Blender-runtime generation
+  path and prints the remaining manual UI/UV checks.
 
 ## 0.3.2 AdaptiveAtlasUV generation
 
@@ -281,8 +296,8 @@ baking, atlas material, and optimized mesh output remain absent.
 - **Default Cell Size** builds the initial current leaf grid. A 2048 atlas with
   256 default cells exposes 64 real 256x256 leaf regions.
 - **Minimum Cell Size** is the hard local subdivision floor.
-- **Padding** remains pixel metadata inside an assigned region and never changes
-  allocator geometry.
+- Legacy **Padding** data remains stored only for old-project compatibility. It
+  is not shown as an active setting and never changes allocator or UV geometry.
 - Invalid power-of-two, ordering, or divisibility combinations are reported and
   are not silently corrected.
 
@@ -343,13 +358,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.3.2.zip`.
+4. Select `adaptive_atlas-0.3.3.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_3_2.py`, then perform its single printed UV
-Editor check.
+Run `scripts/blender_acceptance_0_3_3.py`, then perform its short printed UI/UV
+Editor checklist.
 
 ## Automated tests
 

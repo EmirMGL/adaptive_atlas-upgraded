@@ -1,4 +1,4 @@
-"""AdaptiveAtlasUV planning and transactional mesh writes for milestone 0.3.2."""
+"""Exact pixel-defined AdaptiveAtlasUV generation for milestone 0.3.3."""
 
 from __future__ import annotations
 
@@ -18,6 +18,24 @@ ADAPTIVE_ATLAS_UV_NAME = "AdaptiveAtlasUV"
 
 class UVGenerationError(RuntimeError):
     """A clean, artist-facing UV generation failure."""
+
+
+@dataclass(frozen=True, slots=True)
+class UVRegionRect:
+    """Normalized boundaries derived from one canonical pixel allocation."""
+
+    min_u: float
+    min_v: float
+    max_u: float
+    max_v: float
+
+    @property
+    def width(self) -> float:
+        return self.max_u - self.min_u
+
+    @property
+    def height(self) -> float:
+        return self.max_v - self.min_v
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,19 +65,18 @@ class _TargetSnapshot:
     render_name: str | None
 
 
-def map_uv_coordinates_to_region(
-    coordinates: Iterable[Sequence[float]],
+def pixel_region_to_uv_rect(
     *,
     atlas_size: int,
     region_x: int,
     region_y: int,
     region_size: int,
-) -> tuple[tuple[float, float], ...]:
-    """Map the complete source 0-1 tile directly into one allocation.
+) -> UVRegionRect:
+    """Convert an integer pixel allocation to its complete normalized rectangle.
 
-    Occupied source bounds are deliberately irrelevant to placement. Legacy
-    Padding data is deliberately ignored: the complete allocation is the
-    destination rectangle.
+    Each boundary is calculated from its authoritative pixel coordinate. This
+    means a region's maximum boundary is numerically identical to the minimum
+    boundary of an adjacent region. No padding, inset, or gutter is involved.
     """
     atlas_size = int(atlas_size)
     region_x = int(region_x)
@@ -76,6 +93,49 @@ def map_uv_coordinates_to_region(
     ):
         raise UVGenerationError("Assigned Atlas region is outside Atlas bounds.")
 
+    return UVRegionRect(
+        min_u=region_x / atlas_size,
+        min_v=region_y / atlas_size,
+        max_u=(region_x + region_size) / atlas_size,
+        max_v=(region_y + region_size) / atlas_size,
+    )
+
+
+def _map_unit_coordinate(value: float, minimum: float, maximum: float) -> float:
+    """Map one validated 0-1 coordinate without crossing exact boundaries."""
+    if value == 0.0:
+        return minimum
+    if value == 1.0:
+        return maximum
+    mapped = minimum + value * (maximum - minimum)
+    if mapped < minimum or mapped > maximum:
+        raise UVGenerationError(
+            "UV conversion exceeded its assigned Atlas region boundary."
+        )
+    return mapped
+
+
+def map_uv_coordinates_to_region(
+    coordinates: Iterable[Sequence[float]],
+    *,
+    atlas_size: int,
+    region_x: int,
+    region_y: int,
+    region_size: int,
+) -> tuple[tuple[float, float], ...]:
+    """Map the complete source 0-1 tile directly into one allocation.
+
+    Occupied source bounds are deliberately irrelevant to placement. Legacy
+    Padding data is deliberately ignored: the complete allocation is the
+    destination rectangle.
+    """
+    rectangle = pixel_region_to_uv_rect(
+        atlas_size=atlas_size,
+        region_x=region_x,
+        region_y=region_y,
+        region_size=region_size,
+    )
+
     source = tuple((float(value[0]), float(value[1])) for value in coordinates)
     if not source or any(not all(isfinite(axis) for axis in value) for value in source):
         raise UVGenerationError("Source UV coordinates must be finite and non-empty.")
@@ -84,14 +144,10 @@ def map_uv_coordinates_to_region(
             "Source UV coordinates outside 0-1 are unsupported."
         )
 
-    region_min_u = region_x / atlas_size
-    region_min_v = region_y / atlas_size
-    region_width = region_size / atlas_size
-    region_height = region_size / atlas_size
     return tuple(
         (
-            region_min_u + u * region_width,
-            region_min_v + v * region_height,
+            _map_unit_coordinate(u, rectangle.min_u, rectangle.max_u),
+            _map_unit_coordinate(v, rectangle.min_v, rectangle.max_v),
         )
         for u, v in source
     )

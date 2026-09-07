@@ -209,7 +209,6 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             text=str(project.minimum_region_size),
         )
 
-        column.prop(project, "padding_pixels")
         column.prop(project, "output_directory")
 
         layout.separator()
