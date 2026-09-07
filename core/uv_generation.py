@@ -1,4 +1,4 @@
-"""Exact pixel-defined AdaptiveAtlasUV generation for milestone 0.3.3."""
+"""Deterministic, transactional AdaptiveAtlasUV regeneration for 0.3.4."""
 
 from __future__ import annotations
 
@@ -60,9 +60,41 @@ class _TargetSnapshot:
     mesh: object
     existed: bool
     coordinates: tuple[tuple[float, float], ...]
+    active_name: str | None
     active_index: int | None
     render_index: int | None
     render_name: str | None
+
+
+def is_adaptive_atlas_uv_layer_name(name: str) -> bool:
+    """Return whether *name* belongs to Blender's generated-layer namespace.
+
+    Blender resolves a repeated ``new(name="AdaptiveAtlasUV")`` request by
+    appending a numeric suffix such as ``.001``. Those names are reserved as
+    generated Atlas UV output too; accepting one as Source UV would make a
+    later regeneration cumulative instead of canonical.
+    """
+    name = str(name).strip()
+    if name == ADAPTIVE_ATLAS_UV_NAME:
+        return True
+    prefix = f"{ADAPTIVE_ATLAS_UV_NAME}."
+    suffix = name[len(prefix):] if name.startswith(prefix) else ""
+    return len(suffix) == 3 and suffix.isdigit()
+
+
+def _validate_target_layer_namespace(mesh, object_name: str) -> None:
+    conflicts = tuple(
+        str(getattr(layer, "name", ""))
+        for layer in getattr(mesh, "uv_layers", ())
+        if is_adaptive_atlas_uv_layer_name(getattr(layer, "name", ""))
+        and str(getattr(layer, "name", "")) != ADAPTIVE_ATLAS_UV_NAME
+    )
+    if conflicts:
+        raise UVGenerationError(
+            f"Object '{object_name}' has conflicting generated UV layer(s): "
+            + ", ".join(conflicts)
+            + f". Rename or remove them before regenerating {ADAPTIVE_ATLAS_UV_NAME}."
+        )
 
 
 def pixel_region_to_uv_rect(
@@ -178,9 +210,12 @@ def build_object_uv_generation_plan(obj, atlas_size: int) -> ObjectUVGenerationP
         )
 
     analysis = analyze_source_uv(obj)
-    if analysis.source_layer == ADAPTIVE_ATLAS_UV_NAME:
+    if analysis.source_layer is not None and is_adaptive_atlas_uv_layer_name(
+        analysis.source_layer
+    ):
         raise UVGenerationError(
-            f"Object '{name}' cannot use {ADAPTIVE_ATLAS_UV_NAME} as its Source UV."
+            f"Object '{name}' cannot use {ADAPTIVE_ATLAS_UV_NAME} generated "
+            f"layer '{analysis.source_layer}' as its Source UV."
         )
     errors = tuple(issue.message for issue in analysis.issues if issue.severity == "ERROR")
     if errors:
@@ -206,6 +241,8 @@ def build_object_uv_generation_plan(obj, atlas_size: int) -> ObjectUVGenerationP
         raise UVGenerationError(
             f"Object '{name}' Source UV data does not match its mesh loops."
         )
+
+    _validate_target_layer_namespace(mesh, name)
 
     mapped = map_uv_coordinates_to_region(
         source_coordinates,
@@ -257,6 +294,11 @@ def _active_render_name(layers) -> str | None:
     return None
 
 
+def _active_name(layers) -> str | None:
+    name = str(getattr(getattr(layers, "active", None), "name", "")).strip()
+    return name or None
+
+
 def _capture_target(mesh) -> _TargetSnapshot:
     layers = mesh.uv_layers
     target = find_uv_layer(mesh, ADAPTIVE_ATLAS_UV_NAME)
@@ -266,6 +308,7 @@ def _capture_target(mesh) -> _TargetSnapshot:
         mesh=mesh,
         existed=target is not None,
         coordinates=() if target is None else uv_layer_coordinates(target),
+        active_name=_active_name(layers),
         active_index=None if active_index is None else int(active_index),
         render_index=None if render_index is None else int(render_index),
         render_name=_active_render_name(layers),
@@ -289,14 +332,55 @@ def _set_coordinate(item, coordinate: tuple[float, float]) -> None:
 
 def _restore_layer_roles(snapshot: _TargetSnapshot) -> None:
     layers = snapshot.mesh.uv_layers
-    if snapshot.active_index is not None and len(layers):
+    active = (
+        None
+        if snapshot.active_name is None
+        else find_uv_layer(snapshot.mesh, snapshot.active_name)
+    )
+    if active is not None:
+        active_index = next(
+            (
+                index
+                for index, layer in enumerate(layers)
+                if str(getattr(layer, "name", "")) == snapshot.active_name
+            ),
+            None,
+        )
+        if active_index is not None:
+            layers.active_index = active_index
+    elif snapshot.active_index is not None and len(layers):
         layers.active_index = min(snapshot.active_index, len(layers) - 1)
+
+    if snapshot.render_name is not None:
+        layer = find_uv_layer(snapshot.mesh, snapshot.render_name)
+        if layer is not None:
+            render_index = next(
+                (
+                    index
+                    for index, candidate in enumerate(layers)
+                    if str(getattr(candidate, "name", ""))
+                    == snapshot.render_name
+                ),
+                None,
+            )
+            if render_index is not None and hasattr(layers, "active_render_index"):
+                layers.active_render_index = render_index
+                return
+            if hasattr(layer, "active_render"):
+                layer.active_render = True
+                return
     if snapshot.render_index is not None and len(layers):
         layers.active_render_index = min(snapshot.render_index, len(layers) - 1)
-    elif snapshot.render_name is not None:
-        layer = find_uv_layer(snapshot.mesh, snapshot.render_name)
-        if layer is not None and hasattr(layer, "active_render"):
-            layer.active_render = True
+
+
+def _validate_plan_target(plan: ObjectUVGenerationPlan) -> None:
+    """Preflight existing output storage before any project mesh is changed."""
+    _validate_target_layer_namespace(plan.mesh, plan.object_name)
+    target = find_uv_layer(plan.mesh, ADAPTIVE_ATLAS_UV_NAME)
+    if target is not None and len(_coordinate_items(target)) != len(plan.coordinates):
+        raise UVGenerationError(
+            f"Object '{plan.object_name}' target UV data does not match its mesh loops."
+        )
 
 
 def _write_plan(plan: ObjectUVGenerationPlan, snapshot: _TargetSnapshot) -> None:
@@ -349,6 +433,8 @@ def apply_uv_generation_plans(
     """Write every planned layer atomically, restoring prior targets on error."""
     plans = tuple(plans)
     validate_unique_target_meshes(plans)
+    for plan in plans:
+        _validate_plan_target(plan)
     snapshots = tuple(_capture_target(plan.mesh) for plan in plans)
     try:
         for plan, snapshot in zip(plans, snapshots):

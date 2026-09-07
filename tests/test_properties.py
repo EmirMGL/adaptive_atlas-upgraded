@@ -1164,7 +1164,7 @@ class PropertyModelTests(unittest.TestCase):
             else:
                 bpy.context = previous_context
 
-    def test_blender_acceptance_0_3_3_helper_passes_automated_checks(self):
+    def test_blender_acceptance_0_3_4_helper_passes_automated_checks(self):
         self.extension.register()
         scene = _Scene()
         obj = _Object("Acceptance Owner")
@@ -1282,10 +1282,10 @@ class PropertyModelTests(unittest.TestCase):
         helper_path = (
             Path(__file__).parents[1]
             / "scripts"
-            / "blender_acceptance_0_3_3.py"
+            / "blender_acceptance_0_3_4.py"
         )
         spec = importlib.util.spec_from_file_location(
-            "adaptive_atlas_acceptance_0_3_3",
+            "adaptive_atlas_acceptance_0_3_4",
             helper_path,
         )
         helper = importlib.util.module_from_spec(spec)

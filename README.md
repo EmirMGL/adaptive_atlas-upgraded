@@ -1,12 +1,27 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.3.3 derives exact normalized UV boundaries from canonical
-pixel allocations and keeps generated coordinates inside those boundaries.
+atlases. Version 0.3.4 makes exact pixel-defined `AdaptiveAtlasUV`
+regeneration deterministic, repeatable, and transactional.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. Material processing, image
 creation, baking, atlas material, and optimized mesh output remain absent.
+
+## 0.3.4 UV regeneration safety
+
+- Every regeneration rebuilds the exact `AdaptiveAtlasUV` layer from the
+  explicitly designated Source UV and the current canonical allocation.
+- Repeated regeneration is idempotent; moving or resizing an allocation maps
+  the original Source UV directly into the new complete region with no drift.
+- Blender-style numeric output duplicates such as `AdaptiveAtlasUV.001` are a
+  reserved-name conflict and fail before mutation instead of becoming a source
+  or causing another output layer to be created.
+- Source and unrelated UV coordinates plus Active/Render UV roles are preserved.
+  Multi-object target writes are preflighted and rolled back as one operation
+  if a runtime write fails.
+- `scripts/blender_acceptance_0_3_4.py` verifies the Python-checkable Blender
+  regeneration path and prints the short remaining live acceptance checklist.
 
 ## 0.3.3 exact pixel-to-UV conversion
 
@@ -358,12 +373,12 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.3.3.zip`.
+4. Select `adaptive_atlas-0.3.4.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_3_3.py`, then perform its short printed UI/UV
+Run `scripts/blender_acceptance_0_3_4.py`, then perform its short printed UV
 Editor checklist.
 
 ## Automated tests
