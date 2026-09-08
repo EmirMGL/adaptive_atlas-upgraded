@@ -23,6 +23,14 @@ PROJECT_FIELDS = (
     "region_state_version",
     "project_data_schema_version",
     "project_data_schema_error",
+    "output_base_color",
+    "output_roughness",
+    "output_metallic",
+    "output_normal",
+    "output_ao",
+    "output_emission",
+    "output_alpha",
+    "packed_orm",
 )
 
 OBJECT_FIELDS = (
@@ -54,6 +62,14 @@ PROJECT_DEFAULTS = {
     "region_state_version": 1,
     "project_data_schema_version": 1,
     "project_data_schema_error": "",
+    "output_base_color": True,
+    "output_roughness": True,
+    "output_metallic": False,
+    "output_normal": True,
+    "output_ao": False,
+    "output_emission": False,
+    "output_alpha": False,
+    "packed_orm": False,
 }
 
 OBJECT_DEFAULTS = {

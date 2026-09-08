@@ -199,6 +199,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators.canvas",
             "adaptive_atlas.operators.uv",
+            "adaptive_atlas.operators.images",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -216,6 +217,7 @@ class PropertyModelTests(unittest.TestCase):
             "adaptive_atlas.operators.inspector",
             "adaptive_atlas.operators.canvas",
             "adaptive_atlas.operators.uv",
+            "adaptive_atlas.operators.images",
             "adaptive_atlas.operators",
             "adaptive_atlas.ui",
         ):
@@ -242,6 +244,8 @@ class PropertyModelTests(unittest.TestCase):
                 "ADAPTIVEATLAS_OT_canvas_action",
                 "ADAPTIVEATLAS_OT_canvas_modal",
                 "ADAPTIVEATLAS_OT_open_canvas",
+                "ADAPTIVEATLAS_OT_set_output_enabled",
+                "ADAPTIVEATLAS_OT_create_destination_images",
             ):
                 self.assertIn(operator_name, registered_names)
             self.assertTrue(hasattr(_Scene, "adaptive_atlas"))
@@ -262,6 +266,7 @@ class PropertyModelTests(unittest.TestCase):
             "ADAPTIVEATLAS_OT_lock_selected",
             "ADAPTIVEATLAS_OT_unlock_selected",
             "ADAPTIVEATLAS_OT_free_selected",
+            "ADAPTIVEATLAS_OT_set_output_enabled",
         ):
             self.assertNotIn("UNDO", registered[name].bl_options)
         self.assertIn("ADAPTIVEATLAS_OT_atlas_history", registered)
@@ -317,6 +322,27 @@ class PropertyModelTests(unittest.TestCase):
             "Selected Meshes: 2",
             ui._selected_mesh_summary((_Object("A"), _Object("B"))),
         )
+
+    def test_output_selection_operator_persists_and_undoes_without_layout_mutation(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.objects = []
+        project = scene.adaptive_atlas
+        layout_before = project.region_state_json
+        image_operators = importlib.import_module("adaptive_atlas.operators.images")
+        history = importlib.import_module("adaptive_atlas.editor.history")
+        context = SimpleNamespace(scene=scene)
+        operator = image_operators.ADAPTIVEATLAS_OT_set_output_enabled()
+        operator.output_id = "BASE_COLOR"
+        operator.enabled = False
+
+        self.assertEqual({"FINISHED"}, operator.execute(context))
+        self.assertFalse(project.output_base_color)
+        self.assertEqual(layout_before, project.region_state_json)
+        undone, message = history.undo_atlas(scene)
+        self.assertTrue(undone, message)
+        self.assertTrue(project.output_base_color)
+        self.assertEqual(layout_before, project.region_state_json)
 
     def test_canvas_visual_style_uses_propagated_status_priority(self):
         self.extension.register()
@@ -1399,7 +1425,7 @@ class PropertyModelTests(unittest.TestCase):
         self.assertEqual(2048, scene.adaptive_atlas.atlas_size)
         self.assertEqual(256, scene.adaptive_atlas.default_cell_size)
         self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
-        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(5, scene.adaptive_atlas.project_data_schema_version)
 
         scene.adaptive_atlas.default_cell_size = 512
         self.assertEqual(32, scene.adaptive_atlas.minimum_region_size)
@@ -1448,7 +1474,7 @@ class PropertyModelTests(unittest.TestCase):
         success, _message = properties.migrate_project_schema(scene)
 
         self.assertTrue(success)
-        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(5, scene.adaptive_atlas.project_data_schema_version)
         self.assertEqual("AUTO", obj.adaptive_atlas.allocation_mode)
         self.assertEqual(
             before,
@@ -1498,7 +1524,7 @@ class PropertyModelTests(unittest.TestCase):
         success, message = properties.migrate_project_schema(scene)
 
         self.assertTrue(success, message)
-        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(5, scene.adaptive_atlas.project_data_schema_version)
         self.assertEqual(allocated.adaptive_atlas.assigned_width, allocated.adaptive_atlas.requested_resolution)
         self.assertEqual(scene.adaptive_atlas.default_cell_size, unallocated.adaptive_atlas.requested_resolution)
         self.assertEqual("MANUAL", allocated.adaptive_atlas.allocation_mode)
@@ -1548,7 +1574,7 @@ class PropertyModelTests(unittest.TestCase):
         success, message = properties.migrate_project_schema(scene)
 
         self.assertTrue(success, message)
-        self.assertEqual(4, scene.adaptive_atlas.project_data_schema_version)
+        self.assertEqual(5, scene.adaptive_atlas.project_data_schema_version)
         self.assertEqual("EditUV", obj.adaptive_atlas.source_uv_layer)
         self.assertEqual(
             before_uvs,
@@ -1556,6 +1582,53 @@ class PropertyModelTests(unittest.TestCase):
         )
         self.assertIs(edit_uv, layers.active)
         self.assertIs(render_uv, layers.active_render)
+
+    def test_schema_4_output_upgrade_preserves_all_existing_project_state(self):
+        self.extension.register()
+        scene = _Scene()
+        scene.objects = []
+        operators = importlib.import_module("adaptive_atlas.operators")
+        properties = importlib.import_module("adaptive_atlas.properties")
+        success, message = operators.initialize_atlas_project(scene)
+        self.assertTrue(success, message)
+        project = scene.adaptive_atlas
+        project.output_base_color = False
+        project.output_roughness = True
+        project.output_metallic = True
+        project.output_normal = False
+        project.output_ao = True
+        project.output_emission = False
+        project.output_alpha = True
+        project.packed_orm = True
+        project.project_data_schema_version = 4
+        before = (
+            project.region_state_json,
+            project.atlas_size,
+            project.default_cell_size,
+            project.minimum_region_size,
+            tuple(
+                getattr(project, field)
+                for field in properties.OUTPUT_CONFIGURATION_FIELDS
+            ),
+        )
+
+        migrated, migration_message = properties.migrate_project_schema(scene)
+
+        self.assertTrue(migrated, migration_message)
+        self.assertEqual(5, project.project_data_schema_version)
+        self.assertEqual(
+            before,
+            (
+                project.region_state_json,
+                project.atlas_size,
+                project.default_cell_size,
+                project.minimum_region_size,
+                tuple(
+                    getattr(project, field)
+                    for field in properties.OUTPUT_CONFIGURATION_FIELDS
+                ),
+            ),
+        )
 
     def test_failed_schema_migration_leaves_original_project_data_intact(self):
         self.extension.register()

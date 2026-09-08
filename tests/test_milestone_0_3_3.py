@@ -151,7 +151,7 @@ class PaddingRetirementTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.1", manifest["version"])
+        self.assertEqual("0.4.2", manifest["version"])
 
         properties_tree = ast.parse(
             (REPOSITORY / "properties.py").read_text(encoding="utf-8")
@@ -167,7 +167,7 @@ class PaddingRetirementTests(unittest.TestCase):
             )
             and isinstance(node.value, ast.Constant)
         )
-        self.assertEqual(4, schema_value)
+        self.assertEqual(5, schema_value)
 
 
 if __name__ == "__main__":

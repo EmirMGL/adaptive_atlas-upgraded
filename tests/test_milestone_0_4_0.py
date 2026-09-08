@@ -16,7 +16,7 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.1", manifest["version"])
+        self.assertEqual("0.4.2", manifest["version"])
 
         properties_tree = ast.parse(
             (REPOSITORY / "properties.py").read_text(encoding="utf-8")
@@ -32,7 +32,7 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
             )
             and isinstance(node.value, ast.Constant)
         )
-        self.assertEqual(4, schema_value)
+        self.assertEqual(5, schema_value)
 
     def test_complete_source_tile_maps_exactly_at_every_checkpoint_size(self):
         source = ((0.0, 0.0), (0.5, 0.5), (1.0, 1.0))
@@ -77,18 +77,12 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
         self.assertNotIn('hasattr(bpy.types, "ADAPTIVEATLAS_OT_', helper)
         self.assertIn("invalid_source_before_generation", helper)
 
-    def test_future_image_and_baking_boundaries_remain_empty(self):
-        expected_markers = {
-            "images.py": "implementation begins in Setup 10",
-            "baking.py": "implementation begins in Setup 11",
-        }
-        for filename, marker in expected_markers.items():
-            with self.subTest(filename=filename):
-                module = (REPOSITORY / "core" / filename).read_text(encoding="utf-8")
-                tree = ast.parse(module)
-                self.assertIn(marker, ast.get_docstring(tree))
-                self.assertEqual(1, len(tree.body))
-                self.assertIsInstance(tree.body[0], ast.Expr)
+    def test_future_baking_boundary_remains_empty(self):
+        module = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
+        tree = ast.parse(module)
+        self.assertIn("implementation begins in Setup 11", ast.get_docstring(tree))
+        self.assertEqual(1, len(tree.body))
+        self.assertIsInstance(tree.body[0], ast.Expr)
 
 
 if __name__ == "__main__":

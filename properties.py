@@ -21,7 +21,18 @@ from .core.uv import preferred_source_uv_layer_name
 from .utils.property_sync import lock_update_is_suppressed
 
 
-PROJECT_DATA_SCHEMA_VERSION = 4
+PROJECT_DATA_SCHEMA_VERSION = 5
+
+OUTPUT_CONFIGURATION_FIELDS = (
+    "output_base_color",
+    "output_roughness",
+    "output_metallic",
+    "output_normal",
+    "output_ao",
+    "output_emission",
+    "output_alpha",
+    "packed_orm",
+)
 
 
 def _persistent_handler(function):
@@ -113,6 +124,56 @@ class ADAPTIVEATLAS_PG_project(bpy.types.PropertyGroup):
         description="Directory reserved for later atlas outputs",
         default="//",
         subtype="DIR_PATH",
+    )
+
+    output_base_color: BoolProperty(
+        name="Base Color",
+        description="Create Base Color as a standalone Atlas output",
+        default=True,
+    )
+
+    output_roughness: BoolProperty(
+        name="Roughness",
+        description="Create Roughness as a standalone Atlas output",
+        default=True,
+    )
+
+    output_metallic: BoolProperty(
+        name="Metallic",
+        description="Create Metallic as a standalone Atlas output",
+        default=False,
+    )
+
+    output_normal: BoolProperty(
+        name="Normal",
+        description="Create Normal as a standalone Atlas output",
+        default=True,
+    )
+
+    output_ao: BoolProperty(
+        name="Ambient Occlusion",
+        description="Create Ambient Occlusion as a standalone Atlas output",
+        default=False,
+    )
+
+    output_emission: BoolProperty(
+        name="Emission",
+        description="Create Emission as a standalone Atlas output",
+        default=False,
+    )
+
+    output_alpha: BoolProperty(
+        name="Alpha",
+        description="Create Alpha as a standalone Atlas output",
+        default=False,
+    )
+
+    packed_orm: BoolProperty(
+        name="ORM",
+        description=(
+            "Create an ORM packed destination using AO, Roughness, and Metallic"
+        ),
+        default=False,
     )
 
     initialized: BoolProperty(
@@ -300,7 +361,7 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
         )
         project.project_data_schema_error = message
         return False, message
-    if version not in {1, 2, 3}:
+    if version not in {1, 2, 3, 4}:
         message = f"Project schema {version} cannot be migrated safely."
         project.project_data_schema_error = message
         return False, message
@@ -329,30 +390,35 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
     source_layers_before = tuple(
         str(getattr(data, "source_uv_layer", "")) for data in allocations
     )
+    output_configuration_before = tuple(
+        bool(getattr(project, field, False))
+        for field in OUTPUT_CONFIGURATION_FIELDS
+    )
     schema_before = version
     error_before = str(getattr(project, "project_data_schema_error", ""))
     try:
-        fallback = _legacy_resolution_fallback(project)
-        for obj, data in objects_and_allocations:
-            if version == 1:
-                # 0.2.8 moved both old values during ordinary packing. Mapping
-                # both to AUTO preserves that behavior instead of newly pinning.
-                data.allocation_mode = "AUTO"
-            elif data.allocation_mode == "AUTOMATIC":
-                data.allocation_mode = "AUTO"
-            if int(data.requested_resolution) <= 0:
-                if (
-                    data.allocation_state == "ALLOCATED"
-                    and int(data.assigned_width) > 0
-                    and int(data.assigned_width) == int(data.assigned_height)
-                ):
-                    data.requested_resolution = int(data.assigned_width)
-                else:
-                    data.requested_resolution = fallback
-            if data.enabled and not getattr(data, "source_uv_layer", ""):
-                mesh = getattr(obj, "data", None)
-                if mesh is not None:
-                    data.source_uv_layer = preferred_source_uv_layer_name(mesh)
+        if version <= 3:
+            fallback = _legacy_resolution_fallback(project)
+            for obj, data in objects_and_allocations:
+                if version == 1:
+                    # 0.2.8 moved both old values during ordinary packing. Mapping
+                    # both to AUTO preserves that behavior instead of newly pinning.
+                    data.allocation_mode = "AUTO"
+                elif data.allocation_mode == "AUTOMATIC":
+                    data.allocation_mode = "AUTO"
+                if int(data.requested_resolution) <= 0:
+                    if (
+                        data.allocation_state == "ALLOCATED"
+                        and int(data.assigned_width) > 0
+                        and int(data.assigned_width) == int(data.assigned_height)
+                    ):
+                        data.requested_resolution = int(data.assigned_width)
+                    else:
+                        data.requested_resolution = fallback
+                if data.enabled and not getattr(data, "source_uv_layer", ""):
+                    mesh = getattr(obj, "data", None)
+                    if mesh is not None:
+                        data.source_uv_layer = preferred_source_uv_layer_name(mesh)
         project.project_data_schema_version = PROJECT_DATA_SCHEMA_VERSION
         project.project_data_schema_error = ""
         after_report = validate_atlas_project(scene)
@@ -370,6 +436,11 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
             data.source_uv_layer = source_layer
         project.project_data_schema_version = schema_before
         project.project_data_schema_error = error_before
+        for field, value in zip(
+            OUTPUT_CONFIGURATION_FIELDS,
+            output_configuration_before,
+        ):
+            setattr(project, field, value)
         message = f"Schema migration rejected: {error}"
         project.project_data_schema_error = message
         return False, message

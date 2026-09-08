@@ -1,13 +1,34 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.4.1 adds read-only material analysis on top of the accepted
-Checkpoint B Source UV-to-atlas UV workflow.
+atlases. Version 0.4.2 adds persistent output-map selection and empty,
+channel-aware destination images on top of the accepted 0.4.1 material
+analysis workflow.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. Atlas image creation, texture
-transfer/resampling, baking, atlas material, and optimized mesh output remain
-absent.
+from the normal UI and ignored by UV placement. Texture transfer/resampling,
+baking, image saving, atlas material, and optimized mesh output remain absent.
+
+## 0.4.2 Atlas image system
+
+- OUTPUT MAPS independently select Base Color, Roughness, Metallic, Normal,
+  Ambient Occlusion, Emission, and Alpha standalone destinations; PACKED MAPS
+  separately selects ORM.
+- Enabled channel buttons are visibly lit/depressed. Selections persist with
+  the `.blend` as project configuration.
+- **Create Destination Images** creates/reuses only required empty images at
+  the exact Atlas Size, with channel-specific color/data interpretation,
+  neutral default fill, predictable filename/save-path metadata, and a
+  reference to the one authoritative region layout.
+- ORM marks AO, Roughness, and Metallic as internal dependencies without
+  creating unnecessary standalone images when those outputs are unchecked.
+- Foreign same-name images are never overwritten or silently renamed.
+  Texture pixels are not transferred, packed, baked, or saved in this version.
+- Project schema 5 adds persistent output configuration. Schema-4 projects
+  migrate without changing hierarchy, ownership, locks, allocations,
+  UVs, materials, or source images.
+- `scripts/blender_acceptance_0_4_2.py` performs isolated Blender-data checks
+  and prints separate automated `[PASS]`/`[FAIL]` results and manual UI checks.
 
 ## 0.4.1 Material analysis
 
@@ -407,13 +428,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.4.1.zip`.
+4. Select `adaptive_atlas-0.4.2.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_4_1.py`, then perform its short printed
-material-analysis UI checklist.
+Run `scripts/blender_acceptance_0_4_2.py`, then perform its short printed
+Atlas image-system UI and upgrade checklist.
 
 ## Automated tests
 
@@ -444,6 +465,9 @@ rules, and lock validity.
 - `core/uv.py`: Source UV inspection and non-mutating UV data access.
 - `core/uv_generation.py`: direct source-to-allocation mapping and transactional
   target UV-layer writes.
+- `core/images.py`: output metadata, packed-map dependency resolution, and
+  empty destination-image creation against the one master layout.
+- `operators/images.py`: persistent output toggles and destination creation.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
 - `editor/canvas.py`: pure selection synchronization, derived hierarchy labels,
@@ -470,5 +494,6 @@ rules, and lock validity.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
 - Material analysis is intentionally limited to compatible direct Principled
-  Image Texture paths. Source materials, UVs, images, textures, atlas layout,
-  and geometry remain untouched; no atlas image or texture data is generated.
+  Image Texture paths. Version 0.4.2 creates empty destination images only;
+  source texture transfer/resampling and packed pixel generation begin in later
+  milestones.

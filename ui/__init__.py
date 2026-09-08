@@ -9,6 +9,7 @@ from ..core.constants import (
     available_requested_resolutions,
 )
 from ..core.materials import analyze_object_materials
+from ..core.images import CHANNEL_DEFINITIONS
 from ..core.uv import analyze_source_uv
 from ..editor import clear_editor_states
 from ..operators.canvas import canvas_is_open
@@ -42,6 +43,47 @@ def _selected_mesh_summary(selected_meshes) -> str:
 
 def _format_uv_number(value) -> str:
     return "--" if value is None else f"{value:.6g}"
+
+
+def _draw_output_configuration(layout, project) -> None:
+    """Draw saved output intent as immediately legible toggle buttons."""
+    box = layout.box()
+    box.label(text="OUTPUT MAPS", icon="IMAGE_DATA")
+    column = box.column(align=True)
+    for definition in CHANNEL_DEFINITIONS:
+        active = bool(getattr(project, definition.property_name))
+        operator = column.operator(
+            "adaptive_atlas.set_output_enabled",
+            text=definition.label,
+            icon="CHECKBOX_HLT" if active else "CHECKBOX_DEHLT",
+            depress=active,
+        )
+        operator.output_id = definition.channel
+        operator.enabled = not active
+
+    box.separator()
+    box.label(text="PACKED MAPS", icon="NODE_COMPOSITING")
+    orm_active = bool(project.packed_orm)
+    operator = box.operator(
+        "adaptive_atlas.set_output_enabled",
+        text="ORM",
+        icon="CHECKBOX_HLT" if orm_active else "CHECKBOX_DEHLT",
+        depress=orm_active,
+    )
+    operator.output_id = "ORM"
+    operator.enabled = not orm_active
+
+    selected = any(
+        bool(getattr(project, definition.property_name))
+        for definition in CHANNEL_DEFINITIONS
+    ) or orm_active
+    create_row = box.row()
+    create_row.enabled = bool(project.initialized and project.region_state_json and selected)
+    create_row.operator(
+        "adaptive_atlas.create_destination_images",
+        text="Create Destination Images",
+        icon="FILE_IMAGE",
+    )
 
 
 def _draw_source_uv_analysis(layout, obj) -> None:
@@ -270,6 +312,9 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
             "adaptive_atlas.generate_uvs",
             text="Generate AdaptiveAtlasUV",
         )
+
+        layout.separator()
+        _draw_output_configuration(layout, project)
 
         selected_meshes = tuple(
             obj

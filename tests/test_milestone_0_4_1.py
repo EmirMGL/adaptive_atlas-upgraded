@@ -14,7 +14,7 @@ class MaterialAnalysisMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.1", manifest["version"])
+        self.assertEqual("0.4.2", manifest["version"])
 
         properties_tree = ast.parse(
             (REPOSITORY / "properties.py").read_text(encoding="utf-8")
@@ -30,7 +30,7 @@ class MaterialAnalysisMilestoneTests(unittest.TestCase):
             )
             and isinstance(node.value, ast.Constant)
         )
-        self.assertEqual(4, schema_value)
+        self.assertEqual(5, schema_value)
 
     def test_material_scope_is_analysis_only(self):
         source = (REPOSITORY / "core" / "materials.py").read_text(encoding="utf-8")
@@ -42,14 +42,10 @@ class MaterialAnalysisMilestoneTests(unittest.TestCase):
         self.assertNotIn("bpy.data.materials.new", source)
         self.assertNotIn("bpy.ops.object.bake", source)
 
-        for filename, marker in {
-            "images.py": "implementation begins in Setup 10",
-            "baking.py": "implementation begins in Setup 11",
-        }.items():
-            module = (REPOSITORY / "core" / filename).read_text(encoding="utf-8")
-            module_tree = ast.parse(module)
-            self.assertIn(marker, ast.get_docstring(module_tree))
-            self.assertEqual(1, len(module_tree.body))
+        module = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
+        module_tree = ast.parse(module)
+        self.assertIn("implementation begins in Setup 11", ast.get_docstring(module_tree))
+        self.assertEqual(1, len(module_tree.body))
 
     def test_ui_exposes_read_only_material_diagnostics(self):
         source = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
