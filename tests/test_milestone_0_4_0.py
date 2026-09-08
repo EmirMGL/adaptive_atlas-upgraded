@@ -16,7 +16,7 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.0", manifest["version"])
+        self.assertEqual("0.4.1", manifest["version"])
 
         properties_tree = ast.parse(
             (REPOSITORY / "properties.py").read_text(encoding="utf-8")
@@ -77,9 +77,8 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
         self.assertNotIn('hasattr(bpy.types, "ADAPTIVEATLAS_OT_', helper)
         self.assertIn("invalid_source_before_generation", helper)
 
-    def test_future_material_image_and_baking_boundaries_remain_empty(self):
+    def test_future_image_and_baking_boundaries_remain_empty(self):
         expected_markers = {
-            "materials.py": "implementation begins in Setup 9",
             "images.py": "implementation begins in Setup 10",
             "baking.py": "implementation begins in Setup 11",
         }

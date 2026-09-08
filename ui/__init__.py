@@ -8,6 +8,7 @@ from ..core.constants import (
     available_minimum_cell_sizes,
     available_requested_resolutions,
 )
+from ..core.materials import analyze_object_materials
 from ..core.uv import analyze_source_uv
 from ..editor import clear_editor_states
 from ..operators.canvas import canvas_is_open
@@ -106,6 +107,36 @@ def _draw_source_uv_analysis(layout, obj) -> None:
         for issue in analysis.issues:
             icon = "ERROR" if issue.severity == "ERROR" else "INFO"
             box.label(text=issue.message, icon=icon)
+
+
+def _draw_material_analysis(layout, obj) -> None:
+    """Draw live, read-only Image Texture discovery for the active object."""
+    analysis = analyze_object_materials(obj)
+    box = layout.box()
+    box.label(text="Material Analysis", icon="MATERIAL")
+
+    current_slot = None
+    for record in analysis.channels:
+        if record.material_slot != current_slot:
+            current_slot = record.material_slot
+            box.label(
+                text=(
+                    f"Slot {current_slot + 1}: "
+                    f"{record.material_name or '<No Material>'}"
+                )
+            )
+        if record.supported:
+            box.label(
+                text=(
+                    f"{record.channel_label}: {record.image_name}  |  "
+                    f"UV {record.source_uv_layer}  |  "
+                    f"{record.color_space or record.data_interpretation}"
+                ),
+                icon="CHECKMARK",
+            )
+        else:
+            detail = record.issues[0].message if record.issues else "Unsupported source"
+            box.label(text=f"{record.channel_label}: {detail}", icon="ERROR")
 
 
 class ADAPTIVEATLAS_MT_atlas_size(bpy.types.Menu):
@@ -388,6 +419,8 @@ class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
         ):
             layout.separator()
             _draw_source_uv_analysis(layout, obj)
+            layout.separator()
+            _draw_material_analysis(layout, obj)
 
         layout.separator()
         layout.label(text="Spatial actions are in Atlas Editor", icon="INFO")

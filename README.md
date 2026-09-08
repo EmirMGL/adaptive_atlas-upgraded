@@ -1,13 +1,31 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.4.0 is Checkpoint B: the complete Source UV-to-atlas UV
-workflow is validated together across mixed allocation sizes, allocation
-changes, regeneration, and clean failure paths.
+atlases. Version 0.4.1 adds read-only material analysis on top of the accepted
+Checkpoint B Source UV-to-atlas UV workflow.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. Material processing, image
-creation, baking, atlas material, and optimized mesh output remain absent.
+from the normal UI and ignored by UV placement. Atlas image creation, texture
+transfer/resampling, baking, atlas material, and optimized mesh output remain
+absent.
+
+## 0.4.1 Material analysis
+
+- The active participating mesh now shows read-only diagnostics for Base
+  Color, Roughness, Metallic, Normal, Emission, and Alpha source channels.
+- Supported paths use the active Material Output linked directly from a
+  Principled BSDF. Color/scalar channels accept direct Image Texture sources;
+  Normal requires Image Texture Color through a tangent-space Normal Map.
+- Each supported record identifies the material slot, source image and size,
+  image source/path, Source UV layer and UV route, actual color space/data
+  flag, intended channel interpretation, source output, and connection path.
+- Unlinked constants, procedural/arbitrary graphs, missing images, non-flat
+  projections, incompatible UV routes, Source UV mismatches, color/data
+  mismatches, and non-tangent normals report explicit per-channel diagnostics.
+- Analysis is non-mutating and creates no images, atlas textures, materials,
+  UV layers, or texture-transfer output. Persistent project schema remains 4.
+- `scripts/blender_acceptance_0_4_1.py` exercises real Blender materials and
+  prints separate automated `[PASS]`/`[FAIL]` results and manual UI checks.
 
 ## 0.4.0 Checkpoint B — stable UV atlas
 
@@ -389,13 +407,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.4.0.zip`.
+4. Select `adaptive_atlas-0.4.1.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_4_0.py`, then perform its short printed Atlas
-Editor / UV Editor checklist.
+Run `scripts/blender_acceptance_0_4_1.py`, then perform its short printed
+material-analysis UI checklist.
 
 ## Automated tests
 
@@ -451,5 +469,6 @@ rules, and lock validity.
   placement.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
-- Source UVs, materials, images, textures, atlas materials, and geometry remain
-  untouched; this milestone creates or updates only `AdaptiveAtlasUV`.
+- Material analysis is intentionally limited to compatible direct Principled
+  Image Texture paths. Source materials, UVs, images, textures, atlas layout,
+  and geometry remain untouched; no atlas image or texture data is generated.
