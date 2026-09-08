@@ -1,4 +1,4 @@
-"""Destination-image planning and creation for Adaptive Atlas 0.4.3.
+"""Destination-image planning and creation for Adaptive Atlas 0.5.0.
 
 This module creates empty, channel-aware destination image data-blocks only.
 Base Color transfer lives in the separate transfer module; channel packing,
@@ -245,9 +245,13 @@ def _is_managed_destination(image, plan: AtlasImagePlan, destination) -> bool:
 
 
 def _configure_image(image, plan: AtlasImagePlan, destination) -> None:
+    if hasattr(image, "use_fake_user"):
+        image.use_fake_user = True
     image.generated_type = "BLANK"
     image.generated_color = destination.default_fill
     image.filepath_raw = destination.save_path
+    if hasattr(image, "file_format"):
+        image.file_format = "PNG"
     settings = getattr(image, "colorspace_settings", None)
     if settings is not None:
         settings.is_data = destination.is_data
@@ -273,19 +277,33 @@ _MISSING = object()
 def _snapshot_image_configuration(image) -> tuple:
     settings = getattr(image, "colorspace_settings", None)
     return (
+        getattr(image, "use_fake_user", None),
         image.generated_type,
         tuple(image.generated_color),
         image.filepath_raw,
+        getattr(image, "file_format", None),
         None if settings is None else bool(settings.is_data),
         tuple(_get_custom(image, key, _MISSING) for key in _IMAGE_METADATA_KEYS),
     )
 
 
 def _restore_image_configuration(image, snapshot: tuple) -> None:
-    generated_type, generated_color, filepath_raw, is_data, metadata = snapshot
+    (
+        use_fake_user,
+        generated_type,
+        generated_color,
+        filepath_raw,
+        file_format,
+        is_data,
+        metadata,
+    ) = snapshot
+    if use_fake_user is not None and hasattr(image, "use_fake_user"):
+        image.use_fake_user = use_fake_user
     image.generated_type = generated_type
     image.generated_color = generated_color
     image.filepath_raw = filepath_raw
+    if file_format is not None and hasattr(image, "file_format"):
+        image.file_format = file_format
     settings = getattr(image, "colorspace_settings", None)
     if settings is not None and is_data is not None:
         settings.is_data = is_data

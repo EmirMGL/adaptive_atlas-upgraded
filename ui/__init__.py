@@ -61,18 +61,6 @@ def _draw_output_configuration(layout, project) -> None:
         operator.output_id = definition.channel
         operator.enabled = not active
 
-    box.separator()
-    box.label(text="PACKED MAPS", icon="NODE_COMPOSITING")
-    orm_active = bool(project.packed_orm)
-    operator = box.operator(
-        "adaptive_atlas.set_output_enabled",
-        text="ORM",
-        icon="CHECKBOX_HLT" if orm_active else "CHECKBOX_DEHLT",
-        depress=orm_active,
-    )
-    operator.output_id = "ORM"
-    operator.enabled = not orm_active
-
     generate_row = box.row()
     generate_row.enabled = bool(
         project.initialized
@@ -83,6 +71,17 @@ def _draw_output_configuration(layout, project) -> None:
         "adaptive_atlas.generate_atlas_textures",
         text="Generate Atlas Textures",
         icon="FILE_IMAGE",
+    )
+    save_row = box.row()
+    save_row.enabled = bool(
+        project.initialized
+        and project.region_state_json
+        and project.output_base_color
+    )
+    save_row.operator(
+        "adaptive_atlas.save_base_color_atlas",
+        text="Save Base Color Atlas",
+        icon="FILE_TICK",
     )
 
 

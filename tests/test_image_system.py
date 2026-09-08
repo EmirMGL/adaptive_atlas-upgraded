@@ -38,6 +38,7 @@ class _FakeImage(dict):
         super().__init__()
         self.name = name
         self.size = (width, height)
+        self.use_fake_user = False
         self.generated_type = "UV_GRID"
         self.generated_color = (0.0, 0.0, 0.0, 0.0)
         self.filepath_raw = ""
@@ -129,6 +130,7 @@ class AtlasImageSystemTests(unittest.TestCase):
         first = create_destination_images(project, images)
         self.assertTrue(first.success, first.message)
         self.assertEqual(("MyAtlas_BaseColor", "MyAtlas_Roughness"), first.created_names)
+        self.assertTrue(all(image.use_fake_user for image in images.items.values()))
         self.assertEqual(2, len(images.items))
         for output_id, image in zip(("BASE_COLOR", "ROUGHNESS"), images.items.values()):
             self.assertEqual((2048, 2048), image.size)

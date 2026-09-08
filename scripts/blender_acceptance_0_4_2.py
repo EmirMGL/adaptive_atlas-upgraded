@@ -46,7 +46,7 @@ def main():
     manifest = tomllib.loads(
         Path(package.__file__).with_name("blender_manifest.toml").read_text(encoding="utf-8")
     )
-    check("Extension version is 0.4.3", manifest.get("version") == "0.4.3")
+    check("Extension version is 0.5.0", manifest.get("version") == "0.5.0")
     check("Persistent project schema is version 5", properties.PROJECT_DATA_SCHEMA_VERSION == 5)
 
     token = uuid.uuid4().hex[:8]

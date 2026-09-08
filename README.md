@@ -1,13 +1,34 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.4.3 adds deterministic Base Color Image Texture transfer
-into the exact regions owned by the accepted master Atlas layout.
+atlases. Version 0.5.0 completes the first real Base Color Atlas checkpoint:
+mixed-resolution transfer, partial-source confirmation, regeneration, and
+safe PNG saving from the accepted master Atlas layout.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. Roughness, Metallic, Normal,
-ORM pixel packing, rendered baking, image saving, the final atlas material,
-and optimized mesh output remain absent.
+ORM pixel packing, rendered baking, the final atlas material, and optimized
+mesh output remain absent.
+
+## 0.5.0 Checkpoint C — first real texture atlas
+
+- Base Color generation supports three or more differently sized allocations
+  through the one existing master layout and exact `AdaptiveAtlasUV` mapping.
+- Allocated objects without a supported image-backed Base Color source are
+  listed by object/channel in a confirmation dialog. Cancel changes nothing;
+  Continue transfers valid sources only and resets skipped regions to the
+  defined Base Color background rather than inventing material data.
+- **Save Base Color Atlas** writes the current managed, layout-matching image
+  as a PNG to Output Directory. It refuses source/unrelated file collisions
+  and, until the later full output-management milestone, does not overwrite an
+  existing file.
+- Managed destination images use Blender's fake-user retention so the Base
+  Color image survives `.blend` save/reopen before a final material exists.
+- The inactive ORM control is hidden from the UI. Its persisted setting and
+  prior planning backend remain intact for project compatibility.
+- Project schema remains version 5; no migration is required from 0.4.3.
+- `scripts/blender_acceptance_0_5_0.py` performs isolated Blender checks and
+  prints separate automated `[PASS]`/`[FAIL]` results and manual UI checks.
 
 ## 0.4.3 Base Color texture transfer
 
@@ -28,7 +49,7 @@ and optimized mesh output remain absent.
   hierarchy, allocations, locks, UVs, materials, or source images.
 - Only the Base Color destination is created by this milestone's generation
   action. Later selected channels remain configuration only and receive no
-  transferred pixels yet. No files are saved.
+  transferred pixels yet.
 - Project schema remains version 5; no migration is required from 0.4.2.
 - `scripts/blender_acceptance_0_4_3.py` performs isolated Blender image-buffer
   checks and prints separate automated `[PASS]`/`[FAIL]` results and manual UI
@@ -453,7 +474,7 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.4.3.zip`.
+4. Select `adaptive_atlas-0.5.0.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
@@ -519,5 +540,5 @@ rules, and lock validity.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
 - Material analysis is intentionally limited to compatible direct Principled
-  Image Texture paths. Version 0.4.3 transfers Base Color only; other channel
+  Image Texture paths. Version 0.5.0 transfers Base Color only; other channel
   transfer and packed pixel generation remain later milestones.

@@ -1,6 +1,8 @@
-"""Pure Base Color texture-transfer regressions for Adaptive Atlas 0.4.3."""
+"""Pure Base Color texture-transfer regressions through Checkpoint C."""
 
 from array import array
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 
@@ -11,9 +13,11 @@ from adaptive_atlas.core.baking import (
     apply_base_color_atlas,
     build_base_color_transfer_plans,
     generate_base_color_atlas,
+    inspect_base_color_transfer,
     resample_rgba_bilinear,
+    save_base_color_atlas,
 )
-from adaptive_atlas.core.images import OUTPUT_IMAGE_KEY
+from adaptive_atlas.core.images import LAYOUT_IMAGE_KEY, OUTPUT_IMAGE_KEY
 from adaptive_atlas.core.uv_generation import map_uv_coordinates_to_region
 
 
@@ -37,9 +41,11 @@ class _Image(dict):
         super().__init__()
         self.name = name
         self.size = (width, height)
+        self.use_fake_user = False
         self.source = source
         self.filepath = f"//{name}.png"
         self.filepath_raw = ""
+        self.file_format = "TARGA"
         self.generated_type = "BLANK"
         self.generated_color = (0.0, 0.0, 0.0, 1.0)
         self.colorspace_settings = SimpleNamespace(name="Non-Color" if is_data else "sRGB", is_data=is_data)
@@ -47,9 +53,14 @@ class _Image(dict):
             values = (0.0, 0.0, 0.0, 0.0) * (width * height)
         self.pixels = _Pixels(values)
         self.update_count = 0
+        self.saved_calls = []
 
     def update(self):
         self.update_count += 1
+
+    def save(self, *, filepath, quality, save_copy):
+        self.saved_calls.append((filepath, quality, save_copy))
+        Path(filepath).write_bytes(b"\x89PNG\r\n\x1a\ncheckpoint-c")
 
 
 class _Images:
@@ -58,6 +69,9 @@ class _Images:
 
     def get(self, name):
         return self.items.get(name)
+
+    def __iter__(self):
+        return iter(self.items.values())
 
     def new(self, name, width, height, *, alpha, float_buffer, is_data, tiled):
         del alpha, float_buffer, tiled
@@ -144,6 +158,14 @@ def _material(image):
         use_nodes=True,
         node_tree=SimpleNamespace(nodes=[principled, output, texture]),
     )
+
+
+def _remove_base_color_source(obj):
+    material = obj.material_slots[0].material
+    principled = next(
+        node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"
+    )
+    principled.inputs.get("Base Color").links.clear()
 
 
 def _uv_layer(name, coordinates, *, active_render=False):
@@ -281,6 +303,7 @@ class BaseColorTransferTests(unittest.TestCase):
         self.assertNotIn("TransferAtlas_Normal", images.items)
         destination = images.get("TransferAtlas_BaseColor")
         self.assertEqual("BASE_COLOR", destination[OUTPUT_IMAGE_KEY])
+        self.assertTrue(destination.use_fake_user)
         self.assertPixelAlmostEqual(_pixel(destination, 0, 0), (1.0, 0.0, 0.0, 1.0))
         self.assertPixelAlmostEqual(_pixel(destination, 3, 0), (0.0, 1.0, 0.0, 1.0))
         self.assertPixelAlmostEqual(_pixel(destination, 1, 3), (0.0, 0.0, 1.0, 1.0))
@@ -362,6 +385,112 @@ class BaseColorTransferTests(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertIn("Enable the Base Color", result.message)
         self.assertEqual(("Source",), tuple(images.items))
+
+    def test_partial_sources_require_confirmation_then_generate_valid_regions(self):
+        valid_image = _Image("Valid", 1, 1, (0.8, 0.2, 0.1, 0.4))
+        missing_image = _Image("Missing", 1, 1, (0.1, 0.8, 0.2, 0.4))
+        valid = _object("ValidObject", valid_image, x=0, y=0, size=2)
+        missing = _object("MissingObject", missing_image, x=2, y=0, size=2)
+        _remove_base_color_source(missing)
+        missing.data.uv_layers.pop()
+        images = _Images(valid_image, missing_image)
+
+        preflight = inspect_base_color_transfer(_project(), (valid, missing))
+        self.assertEqual(("ValidObject",), tuple(plan.object_name for plan in preflight.plans))
+        self.assertEqual(("MissingObject",), tuple(issue.object_name for issue in preflight.missing_sources))
+        self.assertIn("Base Color", preflight.missing_sources[0].display_message)
+
+        cancelled = generate_base_color_atlas(_project(), (valid, missing), images)
+        self.assertFalse(cancelled.success)
+        self.assertTrue(cancelled.confirmation_required)
+        self.assertIn("MissingObject", cancelled.message)
+        self.assertIsNone(images.get("TransferAtlas_BaseColor"))
+
+        continued = generate_base_color_atlas(
+            _project(),
+            (valid, missing),
+            images,
+            allow_missing_sources=True,
+        )
+        self.assertTrue(continued.success, continued.message)
+        self.assertEqual(("ValidObject",), continued.object_names)
+        self.assertEqual(("MissingObject",), tuple(issue.object_name for issue in continued.missing_sources))
+        destination = images.get("TransferAtlas_BaseColor")
+        self.assertPixelAlmostEqual(_pixel(destination, 0, 0), (0.8, 0.2, 0.1, 1.0))
+        self.assertPixelAlmostEqual(_pixel(destination, 3, 0), (0.0, 0.0, 0.0, 1.0))
+
+    def test_missing_source_regeneration_clears_old_region_instead_of_inventing_data(self):
+        first_image = _Image("First", 1, 1, (1.0, 0.0, 0.0, 1.0))
+        second_image = _Image("Second", 1, 1, (0.0, 1.0, 0.0, 1.0))
+        first = _object("FirstObject", first_image, x=0, y=0, size=2)
+        second = _object("SecondObject", second_image, x=2, y=0, size=2)
+        images = _Images(first_image, second_image)
+        initial = generate_base_color_atlas(_project(), (first, second), images)
+        self.assertTrue(initial.success, initial.message)
+        destination = images.get("TransferAtlas_BaseColor")
+        self.assertPixelAlmostEqual(_pixel(destination, 3, 0), (0.0, 1.0, 0.0, 1.0))
+
+        _remove_base_color_source(second)
+        regenerated = generate_base_color_atlas(
+            _project(),
+            (first, second),
+            images,
+            allow_missing_sources=True,
+        )
+        self.assertTrue(regenerated.success, regenerated.message)
+        self.assertPixelAlmostEqual(_pixel(destination, 3, 0), (0.0, 0.0, 0.0, 1.0))
+
+    def test_base_color_save_writes_png_and_refuses_overwrite_or_stale_layout(self):
+        source = _Image("Source", 1, 1, (0.2, 0.4, 0.6, 1.0))
+        images = _Images(source)
+        project = _project()
+        generated = generate_base_color_atlas(
+            project,
+            (_object("Object", source, x=0, y=0, size=2),),
+            images,
+        )
+        self.assertTrue(generated.success, generated.message)
+        destination = images.get("TransferAtlas_BaseColor")
+        self.assertEqual("PNG", destination.file_format)
+
+        with tempfile.TemporaryDirectory() as directory:
+            project.output_directory = directory
+            # Regeneration refreshes managed output-path and layout metadata.
+            regenerated = generate_base_color_atlas(
+                project,
+                (_object("Object2", source, x=0, y=0, size=2),),
+                images,
+            )
+            self.assertTrue(regenerated.success, regenerated.message)
+            saved = save_base_color_atlas(project, images)
+            self.assertTrue(saved.success, saved.message)
+            self.assertTrue(Path(saved.filepath).is_file())
+            self.assertEqual(b"\x89PNG\r\n\x1a\n", Path(saved.filepath).read_bytes()[:8])
+
+            refused = save_base_color_atlas(project, images)
+            self.assertFalse(refused.success)
+            self.assertIn("no file was overwritten", refused.message)
+
+            destination[LAYOUT_IMAGE_KEY] = "stale-layout"
+            stale = save_base_color_atlas(project, images)
+            self.assertFalse(stale.success)
+            self.assertIn("stale", stale.message)
+
+    def test_base_color_save_refuses_source_file_collision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = _project(output_directory=directory)
+            source = _Image("Source", 1, 1, (0.2, 0.4, 0.6, 1.0))
+            source.filepath = str(Path(directory) / "TransferAtlas_BaseColor.png")
+            images = _Images(source)
+            generated = generate_base_color_atlas(
+                project,
+                (_object("Object", source, x=0, y=0, size=2),),
+                images,
+            )
+            self.assertTrue(generated.success, generated.message)
+            refused = save_base_color_atlas(project, images)
+            self.assertFalse(refused.success)
+            self.assertIn("Refusing to overwrite", refused.message)
 
 
 if __name__ == "__main__":

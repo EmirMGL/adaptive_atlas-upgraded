@@ -256,7 +256,7 @@ def main():
         return
 
     check("Adaptive Atlas 0.4.0 modules load", True)
-    check("Extension version is 0.4.3", manifest.get("version") == "0.4.3")
+    check("Extension version is 0.5.0", manifest.get("version") == "0.5.0")
     check(
         "Persistent project schema is 5 and allocator schema remains 1",
         properties.PROJECT_DATA_SCHEMA_VERSION == 5
