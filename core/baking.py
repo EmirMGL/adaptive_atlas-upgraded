@@ -1,9 +1,12 @@
-"""Deterministic Base Color image transfer for Adaptive Atlas 0.5.0.
+"""Deterministic image transfer for Adaptive Atlas 0.5.1.
 
 This module transfers compatible Image Texture pixels directly; it never calls
 Blender's render/bake operators and therefore cannot include scene lighting or
 rendered shading. The complete source image maps to the complete canonical
 owned region, matching the already-generated ``AdaptiveAtlasUV`` transform.
+Base Color image transfer remains compatible with the accepted checkpoint.
+Base Color and Roughness share this one transfer backend; later channels remain
+deliberately unsupported here.
 """
 
 from __future__ import annotations
@@ -15,14 +18,13 @@ import os
 from typing import Iterable, Sequence
 
 from .images import (
-    LAYOUT_IMAGE_KEY,
-    MANAGED_IMAGE_KEY,
-    OUTPUT_IMAGE_KEY,
-    PROJECT_IMAGE_KEY,
     _restore_image_configuration,
     _snapshot_image_configuration,
     build_atlas_image_plan,
     create_destination_images,
+    current_generated_destination_issue,
+    is_current_generated_destination,
+    mark_destination_generated,
 )
 from .materials import analyze_object_materials
 from .uv import find_uv_layer, uv_layer_coordinates
@@ -36,12 +38,37 @@ from .uv_generation import (
 SUPPORTED_SOURCE_TYPES = frozenset({"FILE", "GENERATED"})
 
 
-class BaseColorTransferError(RuntimeError):
+class TextureTransferError(RuntimeError):
+    """A clean, artist-facing supported-channel transfer failure."""
+
+
+class BaseColorTransferError(TextureTransferError):
     """A clean, artist-facing Base Color transfer failure."""
 
 
+class RoughnessTransferError(TextureTransferError):
+    """A clean, artist-facing Roughness transfer failure."""
+
+
 @dataclass(frozen=True, slots=True)
-class BaseColorTransferPlan:
+class TransferChannelDefinition:
+    channel: str
+    label: str
+    error_type: type[TextureTransferError]
+
+
+TRANSFER_CHANNELS = {
+    "BASE_COLOR": TransferChannelDefinition(
+        "BASE_COLOR", "Base Color", BaseColorTransferError,
+    ),
+    "ROUGHNESS": TransferChannelDefinition(
+        "ROUGHNESS", "Roughness", RoughnessTransferError,
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class TextureTransferPlan:
     object_name: str
     owner_uuid: str
     source_image: object
@@ -51,17 +78,20 @@ class BaseColorTransferPlan:
     region_x: int
     region_y: int
     region_size: int
+    channel: str = "BASE_COLOR"
+    channel_label: str = "Base Color"
+    source_output: str = "Color"
 
 
 @dataclass(frozen=True, slots=True)
-class PreparedBaseColorRegion:
-    plan: BaseColorTransferPlan
+class PreparedTextureRegion:
+    plan: TextureTransferPlan
     pixels: array
 
 
 @dataclass(frozen=True, slots=True)
-class MissingBaseColorSource:
-    """One allocated object that cannot provide supported Base Color data."""
+class MissingTextureSource:
+    """One allocated object that cannot provide a supported channel source."""
 
     object_name: str
     reason: str
@@ -74,9 +104,9 @@ class MissingBaseColorSource:
 
 
 @dataclass(frozen=True, slots=True)
-class BaseColorTransferPreflight:
-    plans: tuple[BaseColorTransferPlan, ...]
-    missing_sources: tuple[MissingBaseColorSource, ...]
+class TextureTransferPreflight:
+    plans: tuple[TextureTransferPlan, ...]
+    missing_sources: tuple[MissingTextureSource, ...]
     allocated_object_names: tuple[str, ...]
 
     @property
@@ -88,14 +118,15 @@ class BaseColorTransferPreflight:
 
 
 @dataclass(frozen=True, slots=True)
-class BaseColorGenerationResult:
+class AtlasTextureGenerationResult:
     success: bool
     message: str
     object_names: tuple[str, ...] = ()
     created_names: tuple[str, ...] = ()
     reused_names: tuple[str, ...] = ()
-    missing_sources: tuple[MissingBaseColorSource, ...] = ()
+    missing_sources: tuple[MissingTextureSource, ...] = ()
     confirmation_required: bool = False
+    generated_channels: tuple[str, ...] = ()
 
     @property
     def transferred_count(self) -> int:
@@ -103,10 +134,33 @@ class BaseColorGenerationResult:
 
 
 @dataclass(frozen=True, slots=True)
-class BaseColorSaveResult:
+class GeneratedMapSaveResult:
     success: bool
     message: str
     filepath: str = ""
+    output_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedMapsSaveResult:
+    success: bool
+    message: str
+    filepaths: tuple[str, ...] = ()
+    skipped_channels: tuple[str, ...] = ()
+
+
+# Accepted 0.5.0 public names remain valid for existing callers and tests.
+BaseColorTransferPlan = TextureTransferPlan
+PreparedBaseColorRegion = PreparedTextureRegion
+MissingBaseColorSource = MissingTextureSource
+BaseColorTransferPreflight = TextureTransferPreflight
+BaseColorGenerationResult = AtlasTextureGenerationResult
+RoughnessTransferPlan = TextureTransferPlan
+PreparedRoughnessRegion = PreparedTextureRegion
+MissingRoughnessSource = MissingTextureSource
+RoughnessTransferPreflight = TextureTransferPreflight
+RoughnessGenerationResult = AtlasTextureGenerationResult
+BaseColorSaveResult = GeneratedMapSaveResult
 
 
 def _image_identity(image) -> int:
@@ -152,10 +206,18 @@ def _read_rgba_pixels(image, width: int, height: int) -> array:
     return values
 
 
-def _write_rgba_pixels(image, values: Sequence[float]) -> None:
+def _write_rgba_pixels(
+    image,
+    values: Sequence[float],
+    *,
+    channel_label: str = "Base Color",
+    error_type: type[TextureTransferError] = BaseColorTransferError,
+) -> None:
     pixels = getattr(image, "pixels", None)
     if pixels is None or len(pixels) != len(values):
-        raise BaseColorTransferError("Base Color destination pixel buffer is unavailable.")
+        raise error_type(
+            f"{channel_label} destination pixel buffer is unavailable."
+        )
     foreach_set = getattr(pixels, "foreach_set", None)
     if callable(foreach_set):
         foreach_set(values)
@@ -228,7 +290,22 @@ def resample_rgba_bilinear(
     return result
 
 
-def _validate_adaptive_atlas_uv(obj, atlas_size: int) -> None:
+def _transfer_channel(channel: str) -> TransferChannelDefinition:
+    try:
+        return TRANSFER_CHANNELS[str(channel)]
+    except KeyError as error:
+        raise TextureTransferError(
+            f"Texture channel '{channel}' is not supported by this milestone."
+        ) from error
+
+
+def _validate_adaptive_atlas_uv(
+    obj,
+    atlas_size: int,
+    definition: TransferChannelDefinition | None = None,
+) -> None:
+    definition = definition or TRANSFER_CHANNELS["BASE_COLOR"]
+    error_type = definition.error_type
     name = str(getattr(obj, "name", "<unnamed>"))
     mesh = getattr(obj, "data", None)
     allocation = obj.adaptive_atlas
@@ -236,11 +313,11 @@ def _validate_adaptive_atlas_uv(obj, atlas_size: int) -> None:
     source = find_uv_layer(mesh, source_name)
     target = find_uv_layer(mesh, ADAPTIVE_ATLAS_UV_NAME)
     if source is None:
-        raise BaseColorTransferError(
+        raise error_type(
             f"Object '{name}' Source UV layer '{source_name}' is missing."
         )
     if target is None:
-        raise BaseColorTransferError(
+        raise error_type(
             f"Object '{name}' has no {ADAPTIVE_ATLAS_UV_NAME}; generate it first."
         )
     try:
@@ -253,84 +330,112 @@ def _validate_adaptive_atlas_uv(obj, atlas_size: int) -> None:
         )
         actual = uv_layer_coordinates(target)
     except UVGenerationError as error:
-        raise BaseColorTransferError(f"Object '{name}': {error}") from error
+        raise error_type(f"Object '{name}': {error}") from error
     if len(actual) != len(expected) or any(
         not isclose(actual_axis, expected_axis, rel_tol=0.0, abs_tol=1.0e-6)
         for actual_pair, expected_pair in zip(actual, expected)
         for actual_axis, expected_axis in zip(actual_pair, expected_pair)
     ):
-        raise BaseColorTransferError(
+        raise error_type(
             f"Object '{name}' {ADAPTIVE_ATLAS_UV_NAME} does not match its current "
             "Source UV and Atlas allocation; regenerate Atlas UVs first."
         )
 
 
-def _base_color_source_for_object(obj):
+def _channel_source_for_object(obj, definition: TransferChannelDefinition):
+    error_type = definition.error_type
     name = str(getattr(obj, "name", "<unnamed>"))
-    records = analyze_object_materials(obj).records_for_channel("BASE_COLOR")
+    records = analyze_object_materials(obj).records_for_channel(definition.channel)
     if not records:
-        raise BaseColorTransferError(
-            f"Object '{name}' has no Base Color material analysis record."
+        raise error_type(
+            f"Object '{name}' has no {definition.label} material analysis record."
         )
     unsupported = next((record for record in records if not record.supported), None)
     if unsupported is not None:
         reason = (
             unsupported.issues[0].message
             if unsupported.issues
-            else "unsupported Base Color source"
+            else f"unsupported {definition.label} source"
         )
         material = unsupported.material_name or "<No Material>"
-        raise BaseColorTransferError(
-            f"Object '{name}', material '{material}', Base Color: {reason}"
+        raise error_type(
+            f"Object '{name}', material '{material}', {definition.label}: {reason}"
         )
     images = {_image_identity(record.image): record.image for record in records}
     if len(images) != 1:
-        raise BaseColorTransferError(
-            f"Object '{name}' uses multiple Base Color source images across its "
+        raise error_type(
+            f"Object '{name}' uses multiple {definition.label} source images across its "
             "material slots; one object-owned region requires one complete source image."
+        )
+    source_outputs = {str(record.source_output or "") for record in records}
+    if len(source_outputs) != 1:
+        raise error_type(
+            f"Object '{name}' uses inconsistent {definition.label} Image Texture "
+            "outputs across its material slots."
         )
     record = records[0]
     source_type = str(record.image_source or "").upper()
     if source_type not in SUPPORTED_SOURCE_TYPES:
-        raise BaseColorTransferError(
-            f"Object '{name}', Base Color image '{record.image_name}': source type "
+        raise error_type(
+            f"Object '{name}', {definition.label} image '{record.image_name}': source type "
             f"'{source_type or '<unknown>'}' is unsupported for deterministic transfer."
         )
     return record.image, record
 
 
-def _source_issue_reason(object_name: str, error: BaseColorTransferError) -> str:
+def _source_issue_reason(
+    object_name: str,
+    error: TextureTransferError,
+    definition: TransferChannelDefinition,
+) -> str:
     """Remove redundant object wording while preserving the precise diagnostic."""
     reason = str(error).strip()
     prefix = f"Object '{object_name}'"
     if reason.startswith(prefix):
         reason = reason[len(prefix):].lstrip(" ,:")
-    return reason or "No supported image-backed Base Color source was found."
+    return reason or (
+        f"No supported image-backed {definition.label} source was found."
+    )
+
+
+def format_missing_texture_sources(
+    issues: Iterable[MissingTextureSource],
+) -> str:
+    issues = tuple(issues)
+    noun = "object/channel combination" if len(issues) == 1 else "object/channel combinations"
+    lines = [
+        f"{len(issues)} allocated {noun} are missing a supported image source:",
+    ]
+    lines.extend(f"- {issue.display_message}" for issue in issues)
+    lines.append(
+        "Continue to generate available texture data and leave those channel regions at their defined backgrounds?"
+    )
+    return "\n".join(lines)
 
 
 def format_missing_base_color_sources(
     issues: Iterable[MissingBaseColorSource],
 ) -> str:
-    issues = tuple(issues)
-    noun = "object" if len(issues) == 1 else "objects"
-    lines = [
-        f"{len(issues)} allocated {noun} are missing a supported Base Color source:",
-    ]
-    lines.extend(f"- {issue.display_message}" for issue in issues)
-    lines.append(
-        "Continue to generate available Base Color data and leave those regions at the defined background?"
-    )
-    return "\n".join(lines)
+    return format_missing_texture_sources(issues)
 
 
-def inspect_base_color_transfer(
+def format_missing_roughness_sources(
+    issues: Iterable[MissingRoughnessSource],
+) -> str:
+    return format_missing_texture_sources(issues)
+
+
+def inspect_texture_transfer(
     project,
     objects: Iterable[object],
-) -> BaseColorTransferPreflight:
+    channel: str,
+) -> TextureTransferPreflight:
     """Preflight every allocation and classify source absence without mutation."""
+    definition = _transfer_channel(channel)
+    error_type = definition.error_type
     atlas_size = int(getattr(project, "atlas_size", 0))
     if atlas_size <= 0:
-        raise BaseColorTransferError("Atlas Size must be positive.")
+        raise error_type("Atlas Size must be positive.")
 
     plans = []
     missing_sources = []
@@ -338,14 +443,14 @@ def inspect_base_color_transfer(
     for obj in objects:
         name = str(getattr(obj, "name", "<unnamed>"))
         if getattr(obj, "type", None) != "MESH" or getattr(obj, "data", None) is None:
-            raise BaseColorTransferError(f"Object '{name}' is not a mesh.")
+            raise error_type(f"Object '{name}' is not a mesh.")
         allocation = getattr(obj, "adaptive_atlas", None)
         if allocation is None or not bool(getattr(allocation, "enabled", False)):
-            raise BaseColorTransferError(
+            raise error_type(
                 f"Object '{name}' is not enabled for Adaptive Atlas."
             )
         if str(getattr(allocation, "allocation_state", "")) != "ALLOCATED":
-            raise BaseColorTransferError(
+            raise error_type(
                 f"Object '{name}' has no assigned Atlas region."
             )
         x = int(getattr(allocation, "assigned_x", -1))
@@ -360,31 +465,33 @@ def inspect_base_color_transfer(
             or x + width > atlas_size
             or y + height > atlas_size
         ):
-            raise BaseColorTransferError(
+            raise error_type(
                 f"Object '{name}' has an invalid Atlas pixel allocation."
             )
         owner_uuid = str(getattr(allocation, "allocation_id", "") or "").strip()
         if not owner_uuid:
-            raise BaseColorTransferError(
+            raise error_type(
                 f"Object '{name}' has no stable allocation owner UUID."
             )
         allocations.append((name, x, y, width))
 
         try:
-            image, record = _base_color_source_for_object(obj)
-        except BaseColorTransferError as error:
-            missing_sources.append(MissingBaseColorSource(
+            image, record = _channel_source_for_object(obj, definition)
+        except error_type as error:
+            missing_sources.append(MissingTextureSource(
                 object_name=name,
-                reason=_source_issue_reason(name, error),
+                reason=_source_issue_reason(name, error, definition),
+                channel=definition.channel,
+                channel_label=definition.label,
             ))
             continue
 
         # Missing-source objects are deliberately skipped and therefore do not
         # need transfer UVs. Every object that contributes pixels still must
         # match the current canonical allocation exactly.
-        _validate_adaptive_atlas_uv(obj, atlas_size)
+        _validate_adaptive_atlas_uv(obj, atlas_size, definition)
         source_width, source_height = record.image_size
-        plans.append(BaseColorTransferPlan(
+        plans.append(TextureTransferPlan(
             object_name=name,
             owner_uuid=owner_uuid,
             source_image=image,
@@ -394,11 +501,15 @@ def inspect_base_color_transfer(
             region_x=x,
             region_y=y,
             region_size=width,
+            channel=definition.channel,
+            channel_label=definition.label,
+            source_output=str(record.source_output or "Color"),
         ))
 
     if not allocations:
-        raise BaseColorTransferError(
-            "No participating allocated mesh objects are available for Base Color transfer."
+        raise error_type(
+            "No participating allocated mesh objects are available for "
+            f"{definition.label} transfer."
         )
 
     allocations.sort(key=lambda item: (item[2], item[1], item[3], item[0]))
@@ -413,8 +524,8 @@ def inspect_base_color_transfer(
                 or second_y + second_size <= first_y
             )
             if not separated:
-                raise BaseColorTransferError(
-                    f"Base Color regions overlap for '{first_name}' and '{second_name}'."
+                raise error_type(
+                    f"{definition.label} regions overlap for '{first_name}' and '{second_name}'."
                 )
 
     plans.sort(
@@ -426,11 +537,51 @@ def inspect_base_color_transfer(
         )
     )
     missing_sources.sort(key=lambda issue: (issue.object_name, issue.reason))
-    return BaseColorTransferPreflight(
+    return TextureTransferPreflight(
         tuple(plans),
         tuple(missing_sources),
         tuple(item[0] for item in allocations),
     )
+
+
+def inspect_base_color_transfer(
+    project,
+    objects: Iterable[object],
+) -> BaseColorTransferPreflight:
+    return inspect_texture_transfer(project, objects, "BASE_COLOR")
+
+
+def inspect_roughness_transfer(
+    project,
+    objects: Iterable[object],
+) -> RoughnessTransferPreflight:
+    return inspect_texture_transfer(project, objects, "ROUGHNESS")
+
+
+def inspect_selected_texture_transfers(
+    project,
+    objects: Iterable[object],
+    channels: Iterable[str],
+) -> tuple[TextureTransferPreflight, ...]:
+    objects = tuple(objects)
+    return tuple(
+        inspect_texture_transfer(project, objects, channel)
+        for channel in channels
+    )
+
+
+def build_texture_transfer_plans(
+    project,
+    objects: Iterable[object],
+    channel: str,
+) -> tuple[TextureTransferPlan, ...]:
+    definition = _transfer_channel(channel)
+    preflight = inspect_texture_transfer(project, objects, channel)
+    if preflight.missing_sources:
+        raise definition.error_type(
+            format_missing_texture_sources(preflight.missing_sources)
+        )
+    return preflight.plans
 
 
 def build_base_color_transfer_plans(
@@ -438,17 +589,41 @@ def build_base_color_transfer_plans(
     objects: Iterable[object],
 ) -> tuple[BaseColorTransferPlan, ...]:
     """Strict compatibility wrapper retained for callers requiring all sources."""
-    preflight = inspect_base_color_transfer(project, objects)
-    if preflight.missing_sources:
-        raise BaseColorTransferError(
-            format_missing_base_color_sources(preflight.missing_sources)
-        )
-    return preflight.plans
+    return build_texture_transfer_plans(project, objects, "BASE_COLOR")
 
 
-def prepare_base_color_regions(
-    plans: Iterable[BaseColorTransferPlan],
-) -> tuple[PreparedBaseColorRegion, ...]:
+def build_roughness_transfer_plans(
+    project,
+    objects: Iterable[object],
+) -> tuple[RoughnessTransferPlan, ...]:
+    return build_texture_transfer_plans(project, objects, "ROUGHNESS")
+
+
+def _prepared_channel_pixels(
+    plan: TextureTransferPlan,
+    source: Sequence[float],
+) -> array:
+    pixels = resample_rgba_bilinear(
+        source,
+        plan.source_width,
+        plan.source_height,
+        plan.region_size,
+        plan.region_size,
+        force_opaque=False,
+    )
+    if plan.channel == "ROUGHNESS" and plan.source_output == "Alpha":
+        for index in range(0, len(pixels), 4):
+            value = pixels[index + 3]
+            pixels[index:index + 4] = array("f", (value, value, value, 1.0))
+    else:
+        for index in range(3, len(pixels), 4):
+            pixels[index] = 1.0
+    return pixels
+
+
+def prepare_texture_regions(
+    plans: Iterable[TextureTransferPlan],
+) -> tuple[PreparedTextureRegion, ...]:
     """Read and resample every source before any destination is changed."""
     prepared = []
     for plan in plans:
@@ -457,34 +632,49 @@ def prepare_base_color_regions(
             plan.source_width,
             plan.source_height,
         )
-        prepared.append(PreparedBaseColorRegion(
+        prepared.append(PreparedTextureRegion(
             plan,
-            resample_rgba_bilinear(
-                source,
-                plan.source_width,
-                plan.source_height,
-                plan.region_size,
-                plan.region_size,
-                force_opaque=True,
-            ),
+            _prepared_channel_pixels(plan, source),
         ))
     return tuple(prepared)
 
 
-def compose_base_color_atlas(
+def prepare_base_color_regions(
+    plans: Iterable[BaseColorTransferPlan],
+) -> tuple[PreparedBaseColorRegion, ...]:
+    return prepare_texture_regions(plans)
+
+
+def prepare_roughness_regions(
+    plans: Iterable[RoughnessTransferPlan],
+) -> tuple[PreparedRoughnessRegion, ...]:
+    return prepare_texture_regions(plans)
+
+
+def compose_texture_atlas(
     *,
     atlas_size: int,
     default_fill: Sequence[float],
-    prepared_regions: Iterable[PreparedBaseColorRegion],
+    prepared_regions: Iterable[PreparedTextureRegion],
+    channel: str,
 ) -> array:
-    """Compose Base Color in memory; each object writes only its owned region."""
+    """Compose one channel in memory; writes remain inside owned regions."""
+    definition = _transfer_channel(channel)
+    error_type = definition.error_type
     atlas_size = int(atlas_size)
     if atlas_size <= 0 or len(default_fill) != 4:
-        raise BaseColorTransferError("Invalid Base Color destination configuration.")
+        raise error_type(
+            f"Invalid {definition.label} destination configuration."
+        )
     output = array("f", default_fill) * (atlas_size * atlas_size)
     prepared_regions = tuple(prepared_regions)
     for index, prepared in enumerate(prepared_regions):
         plan = prepared.plan
+        if plan.channel != definition.channel:
+            raise error_type(
+                f"Prepared {plan.channel} data cannot be written to the "
+                f"{definition.label} destination."
+            )
         if (
             plan.region_size <= 0
             or plan.region_x < 0
@@ -492,8 +682,9 @@ def compose_base_color_atlas(
             or plan.region_x + plan.region_size > atlas_size
             or plan.region_y + plan.region_size > atlas_size
         ):
-            raise BaseColorTransferError(
-                f"Prepared Base Color region for '{plan.object_name}' is outside Atlas bounds."
+            raise error_type(
+                f"Prepared {definition.label} region for '{plan.object_name}' "
+                "is outside Atlas bounds."
             )
         for other in prepared_regions[index + 1:]:
             second = other.plan
@@ -504,14 +695,15 @@ def compose_base_color_atlas(
                 or second.region_y + second.region_size <= plan.region_y
             )
             if not separated:
-                raise BaseColorTransferError(
-                    f"Prepared Base Color regions overlap for '{plan.object_name}' "
-                    f"and '{second.object_name}'."
+                raise error_type(
+                    f"Prepared {definition.label} regions overlap for "
+                    f"'{plan.object_name}' and '{second.object_name}'."
                 )
         expected = plan.region_size * plan.region_size * 4
         if len(prepared.pixels) != expected:
-            raise BaseColorTransferError(
-                f"Prepared Base Color data for '{plan.object_name}' has the wrong size."
+            raise error_type(
+                f"Prepared {definition.label} data for '{plan.object_name}' "
+                "has the wrong size."
             )
         for local_y in range(plan.region_size):
             source_start = local_y * plan.region_size * 4
@@ -525,6 +717,82 @@ def compose_base_color_atlas(
     return output
 
 
+def compose_base_color_atlas(
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedBaseColorRegion],
+) -> array:
+    return compose_texture_atlas(
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="BASE_COLOR",
+    )
+
+
+def compose_roughness_atlas(
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedRoughnessRegion],
+) -> array:
+    return compose_texture_atlas(
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="ROUGHNESS",
+    )
+
+
+def apply_texture_atlas(
+    destination_image,
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedTextureRegion],
+    channel: str,
+) -> None:
+    """Commit one channel buffer write and restore it on runtime failure."""
+    definition = _transfer_channel(channel)
+    error_type = definition.error_type
+    size = tuple(int(value) for value in getattr(destination_image, "size", ())[:2])
+    if size != (int(atlas_size), int(atlas_size)):
+        raise error_type(
+            f"{definition.label} destination does not match the master Atlas Size."
+        )
+    original = _read_rgba_pixels(destination_image, atlas_size, atlas_size)
+    composed = compose_texture_atlas(
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel=definition.channel,
+    )
+    try:
+        _write_rgba_pixels(
+            destination_image,
+            composed,
+            channel_label=definition.label,
+            error_type=error_type,
+        )
+    except Exception as error:
+        try:
+            _write_rgba_pixels(
+                destination_image,
+                original,
+                channel_label=definition.label,
+                error_type=error_type,
+            )
+        except Exception as rollback_error:
+            raise error_type(
+                f"{definition.label} transfer failed: {error}. Destination "
+                f"rollback also reported: {rollback_error}"
+            ) from error
+        raise error_type(
+            f"{definition.label} transfer failed safely: {error}"
+        ) from error
+
+
 def apply_base_color_atlas(
     destination_image,
     *,
@@ -532,119 +800,169 @@ def apply_base_color_atlas(
     default_fill: Sequence[float],
     prepared_regions: Iterable[PreparedBaseColorRegion],
 ) -> None:
-    """Commit one destination buffer write and restore it on runtime failure."""
-    size = tuple(int(value) for value in getattr(destination_image, "size", ())[:2])
-    if size != (int(atlas_size), int(atlas_size)):
-        raise BaseColorTransferError(
-            "Base Color destination does not match the master Atlas Size."
-        )
-    original = _read_rgba_pixels(destination_image, atlas_size, atlas_size)
-    composed = compose_base_color_atlas(
+    return apply_texture_atlas(
+        destination_image,
         atlas_size=atlas_size,
         default_fill=default_fill,
         prepared_regions=prepared_regions,
+        channel="BASE_COLOR",
     )
-    try:
-        _write_rgba_pixels(destination_image, composed)
-    except Exception as error:
-        try:
-            _write_rgba_pixels(destination_image, original)
-        except Exception as rollback_error:
-            raise BaseColorTransferError(
-                f"Base Color transfer failed: {error}. Destination rollback also "
-                f"reported: {rollback_error}"
-            ) from error
-        raise BaseColorTransferError(
-            f"Base Color transfer failed safely: {error}"
-        ) from error
 
 
-def generate_base_color_atlas(
+def apply_roughness_atlas(
+    destination_image,
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedRoughnessRegion],
+) -> None:
+    return apply_texture_atlas(
+        destination_image,
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="ROUGHNESS",
+    )
+
+
+def _enabled_transfer_destinations(image_plan, channels: Iterable[str]):
+    requested = tuple(dict.fromkeys(str(channel) for channel in channels))
+    for channel in requested:
+        _transfer_channel(channel)
+    by_id = {
+        destination.output_id: destination
+        for destination in image_plan.destinations
+    }
+    return tuple(
+        by_id[channel] for channel in requested if channel in by_id
+    )
+
+
+def generate_atlas_textures(
     project,
     objects,
     images,
     *,
+    channels: Iterable[str] = ("BASE_COLOR", "ROUGHNESS"),
     allow_missing_sources: bool = False,
-) -> BaseColorGenerationResult:
-    """Preflight, create/reuse, and transactionally generate Base Color only.
-
-    Partial generation is never implicit. Callers must explicitly set
-    ``allow_missing_sources`` after showing the artist the preflight warning.
-    """
+) -> AtlasTextureGenerationResult:
+    """Generate enabled supported channels as one rollback-safe transaction."""
+    objects = tuple(objects)
     try:
         image_plan = build_atlas_image_plan(project)
+        destinations = _enabled_transfer_destinations(image_plan, channels)
     except Exception as error:
-        return BaseColorGenerationResult(
+        return AtlasTextureGenerationResult(
             False,
-            f"Could not plan the Base Color destination safely: {error}",
+            f"Could not plan Atlas texture destinations safely: {error}",
         )
-    destination = next(
-        (item for item in image_plan.destinations if item.output_id == "BASE_COLOR"),
-        None,
-    )
-    if destination is None:
-        return BaseColorGenerationResult(
+    if not destinations:
+        return AtlasTextureGenerationResult(
             False,
-            "Enable the Base Color Output Map before generating Atlas textures.",
+            "Enable the Base Color and/or Roughness Output Map before generating Atlas textures.",
         )
+
+    destination_channels = tuple(item.output_id for item in destinations)
     try:
-        preflight = inspect_base_color_transfer(project, objects)
-        if preflight.missing_sources and not allow_missing_sources:
-            return BaseColorGenerationResult(
+        preflights = inspect_selected_texture_transfers(
+            project,
+            objects,
+            destination_channels,
+        )
+        missing_sources = tuple(
+            issue
+            for preflight in preflights
+            for issue in preflight.missing_sources
+        )
+        missing_sources = tuple(sorted(
+            missing_sources,
+            key=lambda issue: (issue.channel, issue.object_name, issue.reason),
+        ))
+        if missing_sources and not allow_missing_sources:
+            return AtlasTextureGenerationResult(
                 False,
-                format_missing_base_color_sources(preflight.missing_sources),
-                missing_sources=preflight.missing_sources,
+                format_missing_texture_sources(missing_sources),
+                missing_sources=missing_sources,
                 confirmation_required=True,
             )
-        plans = preflight.plans
-        prepared = prepare_base_color_regions(plans)
+        prepared_by_channel = {
+            channel: prepare_texture_regions(preflight.plans)
+            for channel, preflight in zip(destination_channels, preflights)
+        }
+        composed_by_channel = {
+            destination.output_id: compose_texture_atlas(
+                atlas_size=image_plan.atlas_size,
+                default_fill=destination.default_fill,
+                prepared_regions=prepared_by_channel[destination.output_id],
+                channel=destination.output_id,
+            )
+            for destination in destinations
+        }
     except Exception as error:
-        message = (
-            str(error)
-            if isinstance(error, BaseColorTransferError)
-            else f"Could not prepare Base Color transfer safely: {error}"
+        message = str(error) if isinstance(error, TextureTransferError) else (
+            f"Could not prepare Atlas texture transfer safely: {error}"
         )
-        return BaseColorGenerationResult(False, message)
+        return AtlasTextureGenerationResult(False, message)
 
+    all_plans = tuple(
+        plan for preflight in preflights for plan in preflight.plans
+    )
+    existing_by_channel = {}
+    snapshots = {}
     try:
-        existing = images.get(destination.image_name)
-    except Exception as error:
-        return BaseColorGenerationResult(
-            False,
-            f"Could not inspect the Base Color destination safely: {error}",
-        )
-    if existing is not None and any(
-        _image_identity(plan.source_image) == _image_identity(existing)
-        for plan in plans
-    ):
-        return BaseColorGenerationResult(
-            False,
-            "The managed Base Color destination cannot also be a source image.",
-        )
-    try:
-        existing_snapshot = (
-            None if existing is None else _snapshot_image_configuration(existing)
-        )
+        for destination in destinations:
+            existing = images.get(destination.image_name)
+            if existing is not None and any(
+                _image_identity(plan.source_image) == _image_identity(existing)
+                for plan in all_plans
+            ):
+                return AtlasTextureGenerationResult(
+                    False,
+                    f"The managed {destination.output_id.replace('_', ' ').title()} "
+                    "destination cannot also be a source image.",
+                )
+            if existing is not None:
+                existing_by_channel[destination.output_id] = existing
+                snapshots[destination.output_id] = (
+                    _snapshot_image_configuration(existing),
+                    _read_rgba_pixels(
+                        existing,
+                        image_plan.atlas_size,
+                        image_plan.atlas_size,
+                    ),
+                )
         creation = create_destination_images(
             project,
             images,
-            destination_ids=("BASE_COLOR",),
+            destination_ids=destination_channels,
         )
     except Exception as error:
-        return BaseColorGenerationResult(
+        return AtlasTextureGenerationResult(
             False,
-            f"Could not prepare the Base Color destination safely: {error}",
+            f"Could not prepare Atlas texture destinations safely: {error}",
         )
     if not creation.success:
-        return BaseColorGenerationResult(False, creation.message)
-    destination_image = images.get(destination.image_name)
+        return AtlasTextureGenerationResult(False, creation.message)
+
     try:
-        apply_base_color_atlas(
-            destination_image,
-            atlas_size=image_plan.atlas_size,
-            default_fill=destination.default_fill,
-            prepared_regions=prepared,
-        )
+        for destination in destinations:
+            definition = _transfer_channel(destination.output_id)
+            destination_image = images.get(destination.image_name)
+            settings = getattr(destination_image, "colorspace_settings", None)
+            if destination.is_data and (
+                settings is None or not bool(getattr(settings, "is_data", False))
+            ):
+                raise definition.error_type(
+                    f"{definition.label} destination is not configured as Non-Color data."
+                )
+            _write_rgba_pixels(
+                destination_image,
+                composed_by_channel[destination.output_id],
+                channel_label=definition.label,
+                error_type=definition.error_type,
+            )
+        for destination in destinations:
+            mark_destination_generated(images.get(destination.image_name))
     except Exception as error:
         rollback_errors = []
         for name in creation.created_names:
@@ -656,43 +974,84 @@ def generate_base_color_atlas(
                 rollback_errors.append(
                     f"could not remove new image '{name}': {rollback_error}"
                 )
-        if existing is not None and existing_snapshot is not None:
+        for channel, existing in existing_by_channel.items():
+            configuration, pixels = snapshots[channel]
             try:
-                _restore_image_configuration(existing, existing_snapshot)
+                _restore_image_configuration(existing, configuration)
+                definition = _transfer_channel(channel)
+                _write_rgba_pixels(
+                    existing,
+                    pixels,
+                    channel_label=definition.label,
+                    error_type=definition.error_type,
+                )
             except Exception as rollback_error:
                 rollback_errors.append(
-                    f"could not restore destination metadata: {rollback_error}"
+                    f"could not restore {channel} destination: {rollback_error}"
                 )
-        message = str(error) if isinstance(error, BaseColorTransferError) else (
-            f"Base Color transfer failed safely: {error}"
+        message = str(error) if isinstance(error, TextureTransferError) else (
+            f"Atlas texture transfer failed safely: {error}"
         )
         if rollback_errors:
             message += " Cleanup also reported: " + "; ".join(rollback_errors)
-        return BaseColorGenerationResult(False, message)
+        return AtlasTextureGenerationResult(False, message)
 
-    names = tuple(plan.object_name for plan in plans)
-    noun = "object" if len(names) == 1 else "objects"
-    skipped = preflight.missing_sources
-    suffix = ""
-    if skipped:
-        skipped_noun = "object" if len(skipped) == 1 else "objects"
-        suffix = (
-            f" {len(skipped)} allocated {skipped_noun} had no supported source; "
-            "their regions use the defined Base Color background."
+    transferred_names = tuple(sorted({
+        plan.object_name for plan in all_plans
+    }))
+    channel_labels = tuple(
+        _transfer_channel(channel).label for channel in destination_channels
+    )
+    skipped_suffix = ""
+    if missing_sources:
+        skipped_suffix = (
+            f" {len(missing_sources)} missing object/channel combinations used "
+            "their defined channel backgrounds."
         )
-    return BaseColorGenerationResult(
+    return AtlasTextureGenerationResult(
         True,
-        f"Generated Base Color Atlas texture for {len(names)} {noun}.{suffix}",
-        names,
+        f"Generated {' and '.join(channel_labels)} Atlas textures for "
+        f"{len(transferred_names)} object{'s' if len(transferred_names) != 1 else ''}."
+        f"{skipped_suffix}",
+        transferred_names,
         creation.created_names,
         creation.reused_names,
-        skipped,
+        missing_sources,
+        False,
+        destination_channels,
     )
 
 
-def _image_custom(image, key: str, default=None):
-    getter = getattr(image, "get", None)
-    return getter(key, default) if callable(getter) else getattr(image, key, default)
+def generate_base_color_atlas(
+    project,
+    objects,
+    images,
+    *,
+    allow_missing_sources: bool = False,
+) -> BaseColorGenerationResult:
+    return generate_atlas_textures(
+        project,
+        objects,
+        images,
+        channels=("BASE_COLOR",),
+        allow_missing_sources=allow_missing_sources,
+    )
+
+
+def generate_roughness_atlas(
+    project,
+    objects,
+    images,
+    *,
+    allow_missing_sources: bool = False,
+) -> RoughnessGenerationResult:
+    return generate_atlas_textures(
+        project,
+        objects,
+        images,
+        channels=("ROUGHNESS",),
+        allow_missing_sources=allow_missing_sources,
+    )
 
 
 def _resolved_path(path: object, resolver) -> str:
@@ -713,67 +1072,49 @@ def _iter_images(images) -> tuple:
         return ()
 
 
-def save_base_color_atlas(
+def _channel_label(plan, output_id: str) -> str:
+    return next(
+        (channel.label for channel in plan.channels if channel.channel == output_id),
+        str(output_id).replace("_", " ").title(),
+    )
+
+
+def _generated_map_candidate(
     project,
     images,
+    output_id: str,
     *,
     resolve_path=None,
-    path_exists=os.path.exists,
-    make_directories=os.makedirs,
-) -> BaseColorSaveResult:
-    """Save the current managed Base Color destination as a PNG copy.
-
-    This checkpoint uses a conservative no-overwrite policy. Full artist-facing
-    overwrite management remains a later output milestone.
-    """
-    try:
-        plan = build_atlas_image_plan(project)
-    except Exception as error:
-        return BaseColorSaveResult(False, f"Could not plan Base Color output: {error}")
+) -> tuple:
+    plan = build_atlas_image_plan(project)
+    output_id = str(output_id)
+    label = _channel_label(plan, output_id)
     destination = next(
-        (item for item in plan.destinations if item.output_id == "BASE_COLOR"),
+        (item for item in plan.destinations if item.output_id == output_id),
         None,
     )
     if destination is None:
-        return BaseColorSaveResult(
-            False,
-            "Enable the Base Color Output Map before saving the Atlas texture.",
+        raise TextureTransferError(
+            f"{label} is not enabled in the current Atlas output set."
         )
     image = images.get(destination.image_name)
-    if image is None:
-        return BaseColorSaveResult(
-            False,
-            "Generate the Base Color Atlas texture before saving it.",
+    issue = current_generated_destination_issue(image, plan, destination)
+    if issue is not None:
+        raise TextureTransferError(
+            f"The latest generated {label} map {issue}."
         )
-    if not bool(_image_custom(image, MANAGED_IMAGE_KEY, False)) or (
-        _image_custom(image, PROJECT_IMAGE_KEY, "") != plan.atlas_name
-        or _image_custom(image, OUTPUT_IMAGE_KEY, "") != "BASE_COLOR"
-    ):
-        return BaseColorSaveResult(
-            False,
-            "The Base Color image is not a managed destination for this Atlas project.",
-        )
-    if tuple(int(value) for value in getattr(image, "size", ())[:2]) != (
-        plan.atlas_size,
-        plan.atlas_size,
-    ):
-        return BaseColorSaveResult(
-            False,
-            "The Base Color destination does not match the master Atlas Size.",
-        )
-    if _image_custom(image, LAYOUT_IMAGE_KEY, "") != plan.layout_identity:
-        return BaseColorSaveResult(
-            False,
-            "The Base Color destination is stale for the current layout; regenerate it before saving.",
-        )
-
-    try:
-        filepath = _resolved_path(destination.save_path, resolve_path)
-    except Exception as error:
-        return BaseColorSaveResult(False, f"Could not resolve the Base Color output path: {error}")
+    filepath = _resolved_path(destination.save_path, resolve_path)
     if not filepath:
-        return BaseColorSaveResult(False, "Choose a valid Output Directory first.")
+        raise TextureTransferError("Choose a valid Output Directory first.")
+    return plan, destination, image, filepath, label
 
+
+def _path_collides_with_other_image(
+    image,
+    filepath: str,
+    images,
+    resolve_path,
+) -> bool:
     normalized_output = os.path.normcase(filepath)
     for other in _iter_images(images):
         if other is image:
@@ -789,32 +1130,186 @@ def save_base_color_atlas(
             except Exception:
                 continue
             if normalized_candidate == normalized_output:
-                return BaseColorSaveResult(
-                    False,
-                    "Refusing to overwrite a source or unrelated image file: "
-                    f"{filepath}",
-                )
-    if path_exists(filepath):
-        return BaseColorSaveResult(
+                return True
+    return False
+
+
+def _save_image_copy(image, filepath: str, make_directories) -> None:
+    directory = os.path.dirname(filepath)
+    if directory:
+        make_directories(directory, exist_ok=True)
+    save = getattr(image, "save", None)
+    if not callable(save):
+        raise TextureTransferError("Blender image save API is unavailable.")
+    save(filepath=filepath, quality=0, save_copy=True)
+
+
+def save_generated_map(
+    project,
+    images,
+    output_id: str,
+    *,
+    resolve_path=None,
+    path_exists=os.path.exists,
+    make_directories=os.makedirs,
+) -> GeneratedMapSaveResult:
+    """Save exactly one latest current-Atlas generated output map."""
+    try:
+        _plan, _destination, image, filepath, label = _generated_map_candidate(
+            project,
+            images,
+            output_id,
+            resolve_path=resolve_path,
+        )
+    except Exception as error:
+        return GeneratedMapSaveResult(
             False,
-            f"Output file already exists; no file was overwritten: {filepath}",
+            f"{error}",
+            output_id=str(output_id),
         )
 
-    directory = os.path.dirname(filepath)
-    try:
-        if directory:
-            make_directories(directory, exist_ok=True)
-        save = getattr(image, "save", None)
-        if not callable(save):
-            raise BaseColorTransferError("Blender image save API is unavailable.")
-        save(filepath=filepath, quality=0, save_copy=True)
-    except Exception as error:
-        return BaseColorSaveResult(
+    if _path_collides_with_other_image(image, filepath, images, resolve_path):
+        return GeneratedMapSaveResult(
             False,
-            f"Could not save the Base Color Atlas texture safely: {error}",
+            f"Refusing to overwrite a source or unrelated image file: {filepath}",
+            output_id=str(output_id),
         )
-    return BaseColorSaveResult(
+    if path_exists(filepath):
+        return GeneratedMapSaveResult(
+            False,
+            f"Output file already exists; no file was overwritten: {filepath}",
+            output_id=str(output_id),
+        )
+
+    try:
+        _save_image_copy(image, filepath, make_directories)
+    except Exception as error:
+        return GeneratedMapSaveResult(
+            False,
+            f"Could not save the {label} Atlas texture safely: {error}",
+            output_id=str(output_id),
+        )
+    return GeneratedMapSaveResult(
         True,
-        f"Saved Base Color Atlas texture: {filepath}",
+        f"Saved {label} Atlas texture: {filepath}",
         filepath,
+        str(output_id),
+    )
+
+
+def save_generated_maps(
+    project,
+    images,
+    *,
+    resolve_path=None,
+    path_exists=os.path.exists,
+    make_directories=os.makedirs,
+) -> GeneratedMapsSaveResult:
+    """Save current generated standalone maps; missing channels are skipped."""
+    try:
+        plan = build_atlas_image_plan(project)
+    except Exception as error:
+        return GeneratedMapsSaveResult(
+            False,
+            f"Could not plan generated map output safely: {error}",
+        )
+
+    candidates = []
+    skipped = []
+    for destination in plan.destinations:
+        if not destination.standalone_export or destination.packed:
+            continue
+        label = _channel_label(plan, destination.output_id)
+        image = images.get(destination.image_name)
+        if not is_current_generated_destination(image, plan, destination):
+            skipped.append(label)
+            continue
+        try:
+            filepath = _resolved_path(destination.save_path, resolve_path)
+        except Exception as error:
+            return GeneratedMapsSaveResult(
+                False,
+                f"Could not resolve the {label} output path: {error}",
+                skipped_channels=tuple(skipped),
+            )
+        if not filepath:
+            return GeneratedMapsSaveResult(
+                False,
+                "Choose a valid Output Directory first.",
+                skipped_channels=tuple(skipped),
+            )
+        if _path_collides_with_other_image(image, filepath, images, resolve_path):
+            return GeneratedMapsSaveResult(
+                False,
+                f"Refusing to overwrite a source or unrelated image file: {filepath}",
+                skipped_channels=tuple(skipped),
+            )
+        candidates.append((destination, image, filepath, label))
+
+    if not candidates:
+        return GeneratedMapsSaveResult(
+            True,
+            "No current generated output maps are available; missing maps were skipped.",
+            skipped_channels=tuple(skipped),
+        )
+
+    normalized_paths = tuple(
+        os.path.normcase(item[2]) for item in candidates
+    )
+    if len(set(normalized_paths)) != len(normalized_paths):
+        return GeneratedMapsSaveResult(
+            False,
+            "Generated output maps resolve to duplicate file paths; nothing was saved.",
+            skipped_channels=tuple(skipped),
+        )
+    for _destination, _image, filepath, _label in candidates:
+        if path_exists(filepath):
+            return GeneratedMapsSaveResult(
+                False,
+                f"Output file already exists; nothing was saved: {filepath}",
+                skipped_channels=tuple(skipped),
+            )
+
+    saved = []
+    try:
+        for _destination, image, filepath, _label in candidates:
+            _save_image_copy(image, filepath, make_directories)
+            saved.append(filepath)
+    except Exception as error:
+        return GeneratedMapsSaveResult(
+            False,
+            f"Could not save all generated Atlas maps safely: {error}",
+            tuple(saved),
+            tuple(skipped),
+        )
+
+    skipped_suffix = (
+        f" Skipped unavailable: {', '.join(skipped)}."
+        if skipped else ""
+    )
+    return GeneratedMapsSaveResult(
+        True,
+        f"Saved {len(saved)} generated Atlas map{'s' if len(saved) != 1 else ''}."
+        f"{skipped_suffix}",
+        tuple(saved),
+        tuple(skipped),
+    )
+
+
+def save_base_color_atlas(
+    project,
+    images,
+    *,
+    resolve_path=None,
+    path_exists=os.path.exists,
+    make_directories=os.makedirs,
+) -> BaseColorSaveResult:
+    """Compatibility wrapper for the accepted 0.5.0 Base Color save API."""
+    return save_generated_map(
+        project,
+        images,
+        "BASE_COLOR",
+        resolve_path=resolve_path,
+        path_exists=path_exists,
+        make_directories=make_directories,
     )

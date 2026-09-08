@@ -1,4 +1,4 @@
-"""Checkpoint C boundary regressions for Adaptive Atlas 0.5.0."""
+"""Checkpoint C regressions retained through Adaptive Atlas 0.5.1."""
 
 import ast
 from pathlib import Path
@@ -14,7 +14,7 @@ class FirstRealTextureAtlasCheckpointTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.5.0", manifest["version"])
+        self.assertEqual("0.5.1", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -43,14 +43,14 @@ class FirstRealTextureAtlasCheckpointTests(unittest.TestCase):
         self.assertIn("cancel_default=True", operators)
         self.assertIn("issue.display_message", operators)
 
-    def test_scope_remains_base_color_only_and_orm_is_hidden(self):
+    def test_base_color_checkpoint_remains_supported_and_orm_is_hidden(self):
         baking = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("save_base_color_atlas", baking)
-        self.assertIn('text="Save Base Color Atlas"', ui)
+        self.assertIn('text="Save Generated Maps"', ui)
         self.assertNotIn('text="PACKED MAPS"', ui)
         self.assertNotIn('text="ORM"', ui)
-        self.assertNotIn("RoughnessTransfer", baking)
+        self.assertIn("generate_roughness_atlas", baking)
         self.assertNotIn("MetallicTransfer", baking)
         self.assertNotIn("NormalTransfer", baking)
         self.assertNotIn("bpy.ops.object.bake", baking)

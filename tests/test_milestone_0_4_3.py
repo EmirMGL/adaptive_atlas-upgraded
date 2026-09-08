@@ -1,4 +1,4 @@
-"""Milestone boundary regressions retained through Adaptive Atlas 0.5.0."""
+"""Base Color milestone regressions retained through Adaptive Atlas 0.5.1."""
 
 import ast
 from pathlib import Path
@@ -14,7 +14,7 @@ class BaseColorTransferMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.5.0", manifest["version"])
+        self.assertEqual("0.5.1", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -30,7 +30,7 @@ class BaseColorTransferMilestoneTests(unittest.TestCase):
         )
         self.assertEqual(5, schema_value)
 
-    def test_scope_is_direct_base_color_transfer_only(self):
+    def test_direct_base_color_transfer_remains_available(self):
         source = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         self.assertIn("Base Color image transfer", ast.get_docstring(tree))
@@ -39,7 +39,7 @@ class BaseColorTransferMilestoneTests(unittest.TestCase):
         self.assertIn("AdaptiveAtlasUV", source)
         self.assertIn("generate_base_color_atlas", source)
         self.assertNotIn("bpy.ops.object.bake", source)
-        self.assertNotIn("RoughnessTransfer", source)
+        self.assertIn("generate_roughness_atlas", source)
         self.assertNotIn("MetallicTransfer", source)
         self.assertNotIn("NormalTransfer", source)
         self.assertNotIn("save_render", source)
@@ -50,7 +50,7 @@ class BaseColorTransferMilestoneTests(unittest.TestCase):
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         self.assertIn('text="Generate Atlas Textures"', ui)
         self.assertIn('bl_idname = "adaptive_atlas.generate_atlas_textures"', operators)
-        self.assertIn("generate_base_color_atlas", operators)
+        self.assertIn("generate_atlas_textures", operators)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):
         helper_path = REPOSITORY / "scripts" / "blender_acceptance_0_4_3.py"

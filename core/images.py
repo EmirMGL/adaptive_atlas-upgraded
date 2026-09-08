@@ -1,8 +1,9 @@
-"""Destination-image planning and creation for Adaptive Atlas 0.5.0.
+"""Destination-image planning and creation for Adaptive Atlas 0.5.1.
 
-This module creates empty, channel-aware destination image data-blocks only.
-Base Color transfer lives in the separate transfer module; channel packing,
-saving, and material creation remain outside this milestone.
+This module plans and creates channel-aware destination image data-blocks and
+tracks whether a current-layout destination has completed pixel generation.
+Texture transfer and saving live in the separate transfer module; channel
+packing and material creation remain outside this milestone.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ OUTPUT_IMAGE_KEY = "adaptive_atlas_output"
 LAYOUT_IMAGE_KEY = "adaptive_atlas_layout"
 STANDALONE_IMAGE_KEY = "adaptive_atlas_standalone"
 PACKED_IMAGE_KEY = "adaptive_atlas_packed"
+GENERATED_IMAGE_KEY = "adaptive_atlas_generated"
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +246,46 @@ def _is_managed_destination(image, plan: AtlasImagePlan, destination) -> bool:
     )
 
 
+def is_current_generated_destination(
+    image,
+    plan: AtlasImagePlan,
+    destination: ImageDestination,
+) -> bool:
+    """Return whether *image* is the latest generated current-project output."""
+    return current_generated_destination_issue(image, plan, destination) is None
+
+
+def current_generated_destination_issue(
+    image,
+    plan: AtlasImagePlan,
+    destination: ImageDestination,
+) -> str | None:
+    """Explain why an image is not a saveable current generated destination."""
+    if image is None:
+        return "is unavailable"
+    if not _is_managed_destination(image, plan, destination):
+        return "does not belong to the current Atlas/output set"
+    if tuple(int(value) for value in getattr(image, "size", ())[:2]) != (
+        destination.width,
+        destination.height,
+    ):
+        return "has the wrong Atlas dimensions"
+    if _get_custom(image, LAYOUT_IMAGE_KEY, "") != plan.layout_identity:
+        return "is stale for the current Atlas layout"
+    if not bool(_get_custom(image, GENERATED_IMAGE_KEY, False)):
+        return "has not been generated for the current Atlas layout"
+    return None
+
+
+def mark_destination_generated(image, generated: bool = True) -> None:
+    """Mark pixel transfer completion without changing persistent project data."""
+    _set_custom(image, GENERATED_IMAGE_KEY, bool(generated))
+
+
 def _configure_image(image, plan: AtlasImagePlan, destination) -> None:
+    remains_generated = bool(_get_custom(image, GENERATED_IMAGE_KEY, False)) and (
+        _get_custom(image, LAYOUT_IMAGE_KEY, "") == plan.layout_identity
+    )
     if hasattr(image, "use_fake_user"):
         image.use_fake_user = True
     image.generated_type = "BLANK"
@@ -261,6 +302,7 @@ def _configure_image(image, plan: AtlasImagePlan, destination) -> None:
     _set_custom(image, LAYOUT_IMAGE_KEY, plan.layout_identity)
     _set_custom(image, STANDALONE_IMAGE_KEY, destination.standalone_export)
     _set_custom(image, PACKED_IMAGE_KEY, destination.packed)
+    _set_custom(image, GENERATED_IMAGE_KEY, remains_generated)
 
 
 _IMAGE_METADATA_KEYS = (
@@ -270,6 +312,7 @@ _IMAGE_METADATA_KEYS = (
     LAYOUT_IMAGE_KEY,
     STANDALONE_IMAGE_KEY,
     PACKED_IMAGE_KEY,
+    GENERATED_IMAGE_KEY,
 )
 _MISSING = object()
 

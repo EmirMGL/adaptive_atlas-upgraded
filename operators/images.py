@@ -1,4 +1,4 @@
-"""Blender operators for output choices and Base Color texture transfer."""
+"""Blender operators for output choices and supported texture transfer."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from ..core.baking import (
-    BaseColorTransferError,
-    format_missing_base_color_sources,
-    generate_base_color_atlas,
-    inspect_base_color_transfer,
-    save_base_color_atlas,
+    TextureTransferError,
+    format_missing_texture_sources,
+    generate_atlas_textures,
+    inspect_selected_texture_transfers,
+    save_generated_map,
+    save_generated_maps,
 )
 from ..core.images import (
     CHANNEL_DEFINITIONS,
@@ -29,6 +30,28 @@ _OUTPUT_ITEMS = tuple(
     (definition.channel, definition.label, f"Toggle {definition.label} output")
     for definition in CHANNEL_DEFINITIONS
 ) + (("ORM", "ORM", "Toggle the packed ORM output destination"),)
+
+
+def _enabled_transfer_channels(project) -> tuple[str, ...]:
+    return tuple(
+        channel
+        for channel, property_name in (
+            ("BASE_COLOR", "output_base_color"),
+            ("ROUGHNESS", "output_roughness"),
+        )
+        if bool(getattr(project, property_name, False))
+    )
+
+
+def _combined_missing_sources(preflights) -> tuple:
+    return tuple(sorted(
+        (
+            issue
+            for preflight in preflights
+            for issue in preflight.missing_sources
+        ),
+        key=lambda issue: (issue.channel, issue.object_name, issue.reason),
+    ))
 
 
 class ADAPTIVEATLAS_OT_set_output_enabled(bpy.types.Operator):
@@ -99,23 +122,23 @@ class ADAPTIVEATLAS_OT_create_destination_images(bpy.types.Operator):
 
 
 class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
-    """Transfer compatible Base Color images into the master Atlas layout."""
+    """Transfer compatible images into the master Atlas layout."""
 
     bl_idname = "adaptive_atlas.generate_atlas_textures"
     bl_label = "Generate Atlas Textures"
     bl_description = (
-        "Transfer compatible Base Color Image Textures into their exact owned "
-        "Atlas regions; other texture channels are not generated yet"
+        "Transfer compatible Base Color and Roughness Image Textures into "
+        "their exact owned Atlas regions"
     )
     bl_options = {"REGISTER"}
 
     confirmed_missing_signature: StringProperty(
-        name="Confirmed Missing Base Color Sources",
+        name="Confirmed Missing Texture Sources",
         default="",
         options={"HIDDEN", "SKIP_SAVE"},
     )
     missing_source_details: StringProperty(
-        name="Missing Base Color Source Details",
+        name="Missing Texture Source Details",
         default="",
         options={"HIDDEN", "SKIP_SAVE"},
     )
@@ -151,28 +174,37 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if scope is None:
             return {"CANCELLED"}
         project, objects = scope
-        if not bool(project.output_base_color):
+        channels = _enabled_transfer_channels(project)
+        if not channels:
             self.report(
                 {"ERROR"},
-                "Enable the Base Color Output Map before generating Atlas textures.",
+                "Enable the Base Color and/or Roughness Output Map before generating Atlas textures.",
             )
             return {"CANCELLED"}
         try:
-            preflight = inspect_base_color_transfer(project, objects)
-        except BaseColorTransferError as error:
+            preflights = inspect_selected_texture_transfers(
+                project,
+                objects,
+                channels,
+            )
+            missing_sources = _combined_missing_sources(preflights)
+        except TextureTransferError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        if not preflight.missing_sources:
+        if not missing_sources:
             return self.execute(context)
 
-        self.confirmed_missing_signature = json.dumps(preflight.missing_signature)
+        self.confirmed_missing_signature = json.dumps(tuple(
+            (issue.channel, issue.object_name, issue.reason)
+            for issue in missing_sources
+        ))
         self.missing_source_details = "\n".join(
-            issue.display_message for issue in preflight.missing_sources
+            issue.display_message for issue in missing_sources
         )
         return context.window_manager.invoke_props_dialog(
             self,
             width=560,
-            title="Missing Base Color Sources",
+            title="Missing Texture Sources",
             confirm_text="Continue",
             cancel_default=True,
         )
@@ -182,60 +214,108 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         layout = self.layout
         box = layout.box()
         box.label(text="Missing supported texture sources", icon="ERROR")
-        box.label(text="The following allocated objects have no supported Base Color:")
+        box.label(text="The following allocated object/channel sources are unsupported:")
         for line in self.missing_source_details.splitlines():
             box.label(text=line)
         box.separator()
         box.label(text="Continue with available sources?")
-        box.label(text="Missing regions will use the defined Base Color background.")
+        box.label(text="Missing regions will use their defined channel backgrounds.")
 
     def execute(self, context):
         scope = self._validated_scope(context)
         if scope is None:
             return {"CANCELLED"}
         project, objects = scope
+        channels = _enabled_transfer_channels(project)
+        if not channels:
+            self.report(
+                {"ERROR"},
+                "Enable the Base Color and/or Roughness Output Map before generating Atlas textures.",
+            )
+            return {"CANCELLED"}
         try:
-            preflight = inspect_base_color_transfer(project, objects)
+            preflights = inspect_selected_texture_transfers(
+                project,
+                objects,
+                channels,
+            )
+            missing_sources = _combined_missing_sources(preflights)
             confirmed_signature = tuple(
                 tuple(item)
                 for item in json.loads(self.confirmed_missing_signature or "[]")
             )
-            if preflight.missing_sources:
+            missing_signature = tuple(
+                (issue.channel, issue.object_name, issue.reason)
+                for issue in missing_sources
+            )
+            if missing_sources:
                 if not confirmed_signature:
                     self.report(
                         {"WARNING"},
-                        format_missing_base_color_sources(preflight.missing_sources),
+                        format_missing_texture_sources(missing_sources),
                     )
                     return {"CANCELLED"}
-                if tuple(confirmed_signature) != preflight.missing_signature:
+                if tuple(confirmed_signature) != missing_signature:
                     self.report(
                         {"WARNING"},
-                        "Base Color source readiness changed; review the updated warning and run generation again.",
+                        "Texture source readiness changed; review the updated warning and run generation again.",
                     )
                     return {"CANCELLED"}
-            result = generate_base_color_atlas(
+            result = generate_atlas_textures(
                 project,
                 objects,
                 bpy.data.images,
+                channels=channels,
                 allow_missing_sources=bool(confirmed_signature),
             )
         except Exception as error:
             self.report(
                 {"ERROR"},
-                f"Base Color texture generation failed safely: {error}",
+                f"Atlas texture generation failed safely: {error}",
             )
             return {"CANCELLED"}
         self.report({"INFO"} if result.success else {"ERROR"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
 
 
-class ADAPTIVEATLAS_OT_save_base_color_atlas(bpy.types.Operator):
-    """Save the current managed Base Color Atlas image without source overwrite."""
+class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
+    """Save one exact latest generated map for the current Atlas."""
 
-    bl_idname = "adaptive_atlas.save_base_color_atlas"
-    bl_label = "Save Base Color Atlas"
+    bl_idname = "adaptive_atlas.save_generated_map"
+    bl_label = "Save Generated Map"
     bl_description = (
-        "Save the generated Base Color Atlas as PNG; existing files are not overwritten"
+        "Save only this channel's latest generated current-Atlas map"
+    )
+    bl_options = {"REGISTER"}
+
+    output_id: EnumProperty(name="Output Map", items=_OUTPUT_ITEMS[:-1])
+
+    def execute(self, context):
+        migrated, message = migrate_project_schema(context.scene)
+        if not migrated:
+            self.report({"ERROR"}, message)
+            return {"CANCELLED"}
+        project = context.scene.adaptive_atlas
+        if not project.initialized or not project.region_state_json:
+            self.report({"ERROR"}, "Initialize the Atlas layout first.")
+            return {"CANCELLED"}
+        result = save_generated_map(
+            project,
+            bpy.data.images,
+            self.output_id,
+            resolve_path=bpy.path.abspath,
+        )
+        self.report({"INFO"} if result.success else {"WARNING"}, result.message)
+        return {"FINISHED"} if result.success else {"CANCELLED"}
+
+
+class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
+    """Save only latest generated maps belonging to the current Atlas."""
+
+    bl_idname = "adaptive_atlas.save_generated_maps"
+    bl_label = "Save Generated Maps"
+    bl_description = (
+        "Save existing latest generated maps for the current Atlas; missing maps are skipped"
     )
     bl_options = {"REGISTER"}
 
@@ -248,7 +328,7 @@ class ADAPTIVEATLAS_OT_save_base_color_atlas(bpy.types.Operator):
         if not project.initialized or not project.region_state_json:
             self.report({"ERROR"}, "Initialize the Atlas layout first.")
             return {"CANCELLED"}
-        result = save_base_color_atlas(
+        result = save_generated_maps(
             project,
             bpy.data.images,
             resolve_path=bpy.path.abspath,
@@ -261,5 +341,6 @@ IMAGE_OPERATOR_CLASSES = (
     ADAPTIVEATLAS_OT_set_output_enabled,
     ADAPTIVEATLAS_OT_create_destination_images,
     ADAPTIVEATLAS_OT_generate_atlas_textures,
-    ADAPTIVEATLAS_OT_save_base_color_atlas,
+    ADAPTIVEATLAS_OT_save_generated_map,
+    ADAPTIVEATLAS_OT_save_generated_maps,
 )

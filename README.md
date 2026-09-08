@@ -1,14 +1,41 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.5.0 completes the first real Base Color Atlas checkpoint:
-mixed-resolution transfer, partial-source confirmation, regeneration, and
-safe PNG saving from the accepted master Atlas layout.
+atlases. Version 0.5.1 adds image-backed Roughness transfer to the accepted
+Base Color Atlas pipeline, with exact mixed-resolution alignment, non-color
+handling, partial-source confirmation, and rollback-safe regeneration.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. Roughness, Metallic, Normal,
-ORM pixel packing, rendered baking, the final atlas material, and optimized
-mesh output remain absent.
+from the normal UI and ignored by UV placement. Metallic, Normal, ORM pixel
+packing, rendered baking, the final atlas material, and optimized mesh output
+remain absent.
+
+## 0.5.1 Roughness
+
+- **Generate Atlas Textures** now transfers enabled Base Color and Roughness
+  maps through one shared channel-driven backend. Roughness-only generation is
+  valid when Base Color output is disabled.
+- Compatible Roughness sources are the image-backed paths already accepted by
+  material analysis. Image Texture Color sources must use Non-Color data;
+  supported Alpha-output masks are transferred as opaque grayscale data.
+- The complete source image is bilinear-resampled into each object's exact
+  owned region. It does not crop to UV bounds, repack, or alter
+  `AdaptiveAtlasUV`, hierarchy, allocations, locks, materials, or source data.
+- Base Color and Roughness use the same canonical pixel rectangles. When both
+  are selected, preparation and destination writes form one rollback-safe
+  texture-generation transaction.
+- Missing source warnings identify object/channel combinations. Continue
+  transfers available data and resets missing Roughness regions to the defined
+  white data background; Cancel changes no destination.
+- **Save Generated Maps** writes only existing generated standalone maps whose
+  Adaptive Atlas ownership, output channel, dimensions, and layout identity
+  match the current output set. Missing enabled channels are skipped safely.
+- Every Output Map row also has an exact-channel **Save** action. It never
+  creates a missing map, selects a similarly named image, or falls back to the
+  active Image Editor image. Stale and unrelated images are rejected.
+- Project schema remains version 5; no migration is required from 0.5.0.
+- `scripts/blender_acceptance_0_5_1.py` performs isolated Blender checks and
+  prints separate automated `[PASS]`/`[FAIL]` results and manual UI checks.
 
 ## 0.5.0 Checkpoint C — first real texture atlas
 
@@ -18,10 +45,9 @@ mesh output remain absent.
   listed by object/channel in a confirmation dialog. Cancel changes nothing;
   Continue transfers valid sources only and resets skipped regions to the
   defined Base Color background rather than inventing material data.
-- **Save Base Color Atlas** writes the current managed, layout-matching image
-  as a PNG to Output Directory. It refuses source/unrelated file collisions
-  and, until the later full output-management milestone, does not overwrite an
-  existing file.
+- The original Base Color save backend remains supported through the current
+  generated-map save controls. PNG output refuses source/unrelated file
+  collisions and does not overwrite an existing file.
 - Managed destination images use Blender's fake-user retention so the Base
   Color image survives `.blend` save/reopen before a final material exists.
 - The inactive ORM control is hidden from the UI. Its persisted setting and
@@ -474,13 +500,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.5.0.zip`.
+4. Select `adaptive_atlas-0.5.1.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_4_3.py`, then perform its short printed Base
-Color image-transfer UI and upgrade checklist.
+Run `scripts/blender_acceptance_0_5_1.py`, then perform its short printed
+Roughness alignment, UI, and save/reopen checklist.
 
 ## Automated tests
 
@@ -513,7 +539,11 @@ rules, and lock validity.
   target UV-layer writes.
 - `core/images.py`: output metadata, packed-map dependency resolution, and
   empty destination-image creation against the one master layout.
-- `operators/images.py`: persistent output toggles and destination creation.
+- `core/baking.py`: shared direct-image transfer, resampling, exact-region
+  composition, missing-source preflight, and destination rollback for Base
+  Color and Roughness.
+- `operators/images.py`: persistent output toggles, destination creation, and
+  selected supported-map generation.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
 - `editor/canvas.py`: pure selection synchronization, derived hierarchy labels,
@@ -540,5 +570,6 @@ rules, and lock validity.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
 - Material analysis is intentionally limited to compatible direct Principled
-  Image Texture paths. Version 0.5.0 transfers Base Color only; other channel
-  transfer and packed pixel generation remain later milestones.
+  Image Texture paths. Version 0.5.1 transfers Base Color and Roughness only;
+  Metallic, Normal, other channel transfer, and packed pixel generation remain
+  later milestones.
