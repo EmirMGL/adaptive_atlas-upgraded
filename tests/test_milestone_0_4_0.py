@@ -16,7 +16,7 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.2", manifest["version"])
+        self.assertEqual("0.4.3", manifest["version"])
 
         properties_tree = ast.parse(
             (REPOSITORY / "properties.py").read_text(encoding="utf-8")
@@ -77,12 +77,13 @@ class StableUVAtlasCheckpointTests(unittest.TestCase):
         self.assertNotIn('hasattr(bpy.types, "ADAPTIVEATLAS_OT_', helper)
         self.assertIn("invalid_source_before_generation", helper)
 
-    def test_future_baking_boundary_remains_empty(self):
+    def test_uv_checkpoint_remains_separate_from_texture_transfer(self):
         module = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
         tree = ast.parse(module)
-        self.assertIn("implementation begins in Setup 11", ast.get_docstring(tree))
-        self.assertEqual(1, len(tree.body))
-        self.assertIsInstance(tree.body[0], ast.Expr)
+        self.assertIn("Base Color image transfer", ast.get_docstring(tree))
+        uv_module = (REPOSITORY / "core" / "uv_generation.py").read_text(encoding="utf-8")
+        self.assertNotIn("image.pixels", uv_module)
+        self.assertNotIn("bpy.ops.object.bake", uv_module)
 
 
 if __name__ == "__main__":

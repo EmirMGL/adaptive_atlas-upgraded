@@ -14,7 +14,7 @@ class MaterialAnalysisMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.2", manifest["version"])
+        self.assertEqual("0.4.3", manifest["version"])
 
         properties_tree = ast.parse(
             (REPOSITORY / "properties.py").read_text(encoding="utf-8")
@@ -42,17 +42,11 @@ class MaterialAnalysisMilestoneTests(unittest.TestCase):
         self.assertNotIn("bpy.data.materials.new", source)
         self.assertNotIn("bpy.ops.object.bake", source)
 
-        module = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
-        module_tree = ast.parse(module)
-        self.assertIn("implementation begins in Setup 11", ast.get_docstring(module_tree))
-        self.assertEqual(1, len(module_tree.body))
-
     def test_ui_exposes_read_only_material_diagnostics(self):
         source = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("analyze_object_materials", source)
         self.assertIn('text="Material Analysis"', source)
-        self.assertNotIn("Generate Atlas Textures", source)
-        self.assertNotIn("Generate Selected Maps", source)
+        self.assertIn("Generate Atlas Textures", source)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):
         helper_path = REPOSITORY / "scripts" / "blender_acceptance_0_4_1.py"

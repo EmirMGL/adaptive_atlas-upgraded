@@ -73,15 +73,15 @@ def _draw_output_configuration(layout, project) -> None:
     operator.output_id = "ORM"
     operator.enabled = not orm_active
 
-    selected = any(
-        bool(getattr(project, definition.property_name))
-        for definition in CHANNEL_DEFINITIONS
-    ) or orm_active
-    create_row = box.row()
-    create_row.enabled = bool(project.initialized and project.region_state_json and selected)
-    create_row.operator(
-        "adaptive_atlas.create_destination_images",
-        text="Create Destination Images",
+    generate_row = box.row()
+    generate_row.enabled = bool(
+        project.initialized
+        and project.region_state_json
+        and project.output_base_color
+    )
+    generate_row.operator(
+        "adaptive_atlas.generate_atlas_textures",
+        text="Generate Atlas Textures",
         icon="FILE_IMAGE",
     )
 

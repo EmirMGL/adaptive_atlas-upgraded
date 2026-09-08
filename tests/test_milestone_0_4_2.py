@@ -14,7 +14,7 @@ class AtlasImageMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.4.2", manifest["version"])
+        self.assertEqual("0.4.3", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -41,7 +41,7 @@ class AtlasImageMilestoneTests(unittest.TestCase):
         ):
             self.assertIn(field, source)
 
-    def test_image_scope_stops_before_texture_transfer(self):
+    def test_image_system_remains_separate_from_texture_transfer(self):
         source = (REPOSITORY / "core" / "images.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         self.assertIn("destination-image planning and creation", ast.get_docstring(tree).lower())
@@ -51,7 +51,8 @@ class AtlasImageMilestoneTests(unittest.TestCase):
         self.assertNotIn("pixels.foreach_set", source)
         self.assertNotIn("image.pixels", source)
         baking = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
-        self.assertIn("implementation begins in Setup 11", baking)
+        self.assertIn("Base Color image transfer", baking)
+        self.assertNotIn("bpy.ops.object.bake", baking)
 
     def test_ui_uses_lit_channel_buttons(self):
         source = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
@@ -59,9 +60,7 @@ class AtlasImageMilestoneTests(unittest.TestCase):
         self.assertIn('text="PACKED MAPS"', source)
         self.assertIn("depress=active", source)
         self.assertIn("depress=orm_active", source)
-        self.assertIn('text="Create Destination Images"', source)
-        self.assertNotIn("Generate Atlas Textures", source)
-        self.assertNotIn("Generate Selected Maps", source)
+        self.assertIn('text="Generate Atlas Textures"', source)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):
         helper_path = REPOSITORY / "scripts" / "blender_acceptance_0_4_2.py"

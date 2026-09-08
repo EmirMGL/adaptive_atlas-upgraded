@@ -1,13 +1,38 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.4.2 adds persistent output-map selection and empty,
-channel-aware destination images on top of the accepted 0.4.1 material
-analysis workflow.
+atlases. Version 0.4.3 adds deterministic Base Color Image Texture transfer
+into the exact regions owned by the accepted master Atlas layout.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. Texture transfer/resampling,
-baking, image saving, atlas material, and optimized mesh output remain absent.
+from the normal UI and ignored by UV placement. Roughness, Metallic, Normal,
+ORM pixel packing, rendered baking, image saving, the final atlas material,
+and optimized mesh output remain absent.
+
+## 0.4.3 Base Color texture transfer
+
+- **Generate Atlas Textures** transfers only compatible image-backed Base
+  Color data discovered by the existing material analyzer. It never renders or
+  bakes scene lighting, shadows, reflections, world illumination, or exposure.
+- The complete source image is deterministically bilinear-resampled into the
+  complete square allocation, whether the source is larger than, equal to, or
+  smaller than that region. UV-island bounds never crop, normalize, center, or
+  enlarge the texture.
+- Generation validates that the existing `AdaptiveAtlasUV` still exactly
+  matches the Source UV and canonical pixel allocation before writing pixels.
+- All sources are preflighted and resampled before one transactional Atlas
+  image-buffer write. Failures preserve an existing destination; newly created
+  destinations are removed on failure.
+- Regeneration resets unused Base Color space to its defined default and writes
+  object texture data only inside owned regions. It never packs or changes the
+  hierarchy, allocations, locks, UVs, materials, or source images.
+- Only the Base Color destination is created by this milestone's generation
+  action. Later selected channels remain configuration only and receive no
+  transferred pixels yet. No files are saved.
+- Project schema remains version 5; no migration is required from 0.4.2.
+- `scripts/blender_acceptance_0_4_3.py` performs isolated Blender image-buffer
+  checks and prints separate automated `[PASS]`/`[FAIL]` results and manual UI
+  checks.
 
 ## 0.4.2 Atlas image system
 
@@ -22,8 +47,8 @@ baking, image saving, atlas material, and optimized mesh output remain absent.
   reference to the one authoritative region layout.
 - ORM marks AO, Roughness, and Metallic as internal dependencies without
   creating unnecessary standalone images when those outputs are unchecked.
-- Foreign same-name images are never overwritten or silently renamed.
-  Texture pixels are not transferred, packed, baked, or saved in this version.
+- Foreign same-name images are never overwritten or silently renamed. In the
+  0.4.2 milestone, texture pixels were not yet transferred, packed, or saved.
 - Project schema 5 adds persistent output configuration. Schema-4 projects
   migrate without changing hierarchy, ownership, locks, allocations,
   UVs, materials, or source images.
@@ -428,13 +453,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.4.2.zip`.
+4. Select `adaptive_atlas-0.4.3.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_4_2.py`, then perform its short printed
-Atlas image-system UI and upgrade checklist.
+Run `scripts/blender_acceptance_0_4_3.py`, then perform its short printed Base
+Color image-transfer UI and upgrade checklist.
 
 ## Automated tests
 
@@ -494,6 +519,5 @@ rules, and lock validity.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
 - Material analysis is intentionally limited to compatible direct Principled
-  Image Texture paths. Version 0.4.2 creates empty destination images only;
-  source texture transfer/resampling and packed pixel generation begin in later
-  milestones.
+  Image Texture paths. Version 0.4.3 transfers Base Color only; other channel
+  transfer and packed pixel generation remain later milestones.

@@ -1,8 +1,8 @@
-"""Destination-image planning and creation for Adaptive Atlas 0.4.2.
+"""Destination-image planning and creation for Adaptive Atlas 0.4.3.
 
 This module creates empty, channel-aware destination image data-blocks only.
-Texture transfer, resampling, channel packing, saving, and material creation are
-deliberately outside this milestone.
+Base Color transfer lives in the separate transfer module; channel packing,
+saving, and material creation remain outside this milestone.
 """
 
 from __future__ import annotations
@@ -300,7 +300,12 @@ def _restore_image_configuration(image, snapshot: tuple) -> None:
             _set_custom(image, key, value)
 
 
-def create_destination_images(project, images) -> ImageCreationResult:
+def create_destination_images(
+    project,
+    images,
+    *,
+    destination_ids: tuple[str, ...] | None = None,
+) -> ImageCreationResult:
     """Create/reuse only selected empty destinations, with clean rollback.
 
     Existing images are reused only when they are Adaptive Atlas destinations
@@ -308,7 +313,15 @@ def create_destination_images(project, images) -> ImageCreationResult:
     foreign same-name image is never overwritten or silently renamed.
     """
     plan = build_atlas_image_plan(project)
-    if not plan.destinations:
+    destinations = plan.destinations
+    if destination_ids is not None:
+        selected = frozenset(destination_ids)
+        destinations = tuple(
+            destination
+            for destination in destinations
+            if destination.output_id in selected
+        )
+    if not destinations:
         return ImageCreationResult(
             False,
             "Select at least one Output Map or Packed Map first.",
@@ -316,7 +329,7 @@ def create_destination_images(project, images) -> ImageCreationResult:
         )
 
     existing_by_name = {}
-    for destination in plan.destinations:
+    for destination in destinations:
         existing = images.get(destination.image_name)
         if existing is None:
             continue
@@ -341,7 +354,7 @@ def create_destination_images(project, images) -> ImageCreationResult:
     reused = []
     reused_snapshots = []
     try:
-        for destination in plan.destinations:
+        for destination in destinations:
             image = existing_by_name.get(destination.image_name)
             if image is None:
                 image = images.new(
@@ -382,7 +395,7 @@ def create_destination_images(project, images) -> ImageCreationResult:
     return ImageCreationResult(
         True,
         (
-            f"Atlas destinations ready: {len(plan.destinations)} "
+            f"Atlas destinations ready: {len(destinations)} "
             f"({len(created_names)} created, {len(reused_names)} reused)."
         ),
         plan,
