@@ -1,14 +1,37 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.5.1 adds image-backed Roughness transfer to the accepted
-Base Color Atlas pipeline, with exact mixed-resolution alignment, non-color
-handling, partial-source confirmation, and rollback-safe regeneration.
+atlases. Version 0.5.2 adds image-backed Metallic transfer to the accepted
+Base Color and Roughness Atlas pipeline, with exact mixed-resolution alignment,
+non-color handling, partial-source confirmation, and rollback-safe regeneration.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. Metallic, Normal, ORM pixel
-packing, rendered baking, the final atlas material, and optimized mesh output
-remain absent.
+from the normal UI and ignored by UV placement. Normal, ORM pixel packing,
+rendered baking, the final atlas material, and optimized mesh output remain
+absent.
+
+## 0.5.2 Metallic
+
+- **Generate Atlas Textures** now transfers any enabled subset of Base Color,
+  Roughness, and Metallic through the accepted shared channel backend.
+- Compatible Metallic sources are image-backed paths already discovered by
+  material analysis. Color-output masks must use Non-Color data; supported
+  Alpha-output masks become opaque grayscale data.
+- The complete source image is bilinear-resampled into each object's exact
+  allocated region. Metallic uses the same canonical object rectangles as Base
+  Color and Roughness and never repacks or reframes data from UV bounds.
+- Missing Metallic sources participate in the existing object/channel
+  confirmation flow. Continue transfers available data and resets missing
+  Metallic regions to the defined non-metal black background; Cancel changes
+  no destination.
+- Three-channel preparation and writes are one rollback-safe generation
+  transaction. Base Color and Roughness behavior remains unchanged.
+- Each OUTPUT MAPS row now gives approximately 85% width to its channel toggle,
+  5% to spacing, and 10% to a compact icon-only exact-channel Save button. The
+  accepted safe-save behavior and **Save Generated Maps** behavior are unchanged.
+- Project schema remains version 5; no migration is required from 0.5.1.
+- `scripts/blender_acceptance_0_5_2.py` performs isolated Blender checks and
+  prints separate automated `[PASS]`/`[FAIL]` results and manual UI checks.
 
 ## 0.5.1 Roughness
 
@@ -500,13 +523,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.5.1.zip`.
+4. Select `adaptive_atlas-0.5.2.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_5_1.py`, then perform its short printed
-Roughness alignment, UI, and save/reopen checklist.
+Run `scripts/blender_acceptance_0_5_2.py`, then perform its short printed
+Metallic alignment, UI, and save/reopen checklist.
 
 ## Automated tests
 
@@ -541,7 +564,7 @@ rules, and lock validity.
   empty destination-image creation against the one master layout.
 - `core/baking.py`: shared direct-image transfer, resampling, exact-region
   composition, missing-source preflight, and destination rollback for Base
-  Color and Roughness.
+  Color, Roughness, and Metallic.
 - `operators/images.py`: persistent output toggles, destination creation, and
   selected supported-map generation.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
@@ -570,6 +593,6 @@ rules, and lock validity.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
 - Material analysis is intentionally limited to compatible direct Principled
-  Image Texture paths. Version 0.5.1 transfers Base Color and Roughness only;
-  Metallic, Normal, other channel transfer, and packed pixel generation remain
-  later milestones.
+  Image Texture paths. Version 0.5.2 transfers Base Color, Roughness, and
+  Metallic only; Normal, other channel transfer, and packed pixel generation
+  remain later milestones.

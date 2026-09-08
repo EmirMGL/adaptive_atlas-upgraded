@@ -1,4 +1,4 @@
-"""Destination-image planning and creation for Adaptive Atlas 0.5.1.
+"""Destination-image planning and creation for Adaptive Atlas 0.5.2.
 
 This module plans and creates channel-aware destination image data-blocks and
 tracks whether a current-layout destination has completed pixel generation.

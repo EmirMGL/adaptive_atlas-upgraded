@@ -53,7 +53,9 @@ def _draw_output_configuration(layout, project) -> None:
     for definition in CHANNEL_DEFINITIONS:
         active = bool(getattr(project, definition.property_name))
         row = column.row(align=True)
-        operator = row.operator(
+        channel_and_actions = row.split(factor=0.85, align=True)
+        channel = channel_and_actions.row(align=True)
+        operator = channel.operator(
             "adaptive_atlas.set_output_enabled",
             text=definition.label,
             icon="CHECKBOX_HLT" if active else "CHECKBOX_DEHLT",
@@ -61,9 +63,13 @@ def _draw_output_configuration(layout, project) -> None:
         )
         operator.output_id = definition.channel
         operator.enabled = not active
-        save = row.operator(
+        actions = channel_and_actions.split(factor=1.0 / 3.0, align=True)
+        spacer = actions.row(align=True)
+        spacer.label(text="")
+        save_button = actions.row(align=True)
+        save = save_button.operator(
             "adaptive_atlas.save_generated_map",
-            text="Save",
+            text="",
             icon="FILE_TICK",
         )
         save.output_id = definition.channel
@@ -72,7 +78,11 @@ def _draw_output_configuration(layout, project) -> None:
     generate_row.enabled = bool(
         project.initialized
         and project.region_state_json
-        and (project.output_base_color or project.output_roughness)
+        and (
+            project.output_base_color
+            or project.output_roughness
+            or project.output_metallic
+        )
     )
     generate_row.operator(
         "adaptive_atlas.generate_atlas_textures",

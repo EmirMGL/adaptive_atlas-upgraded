@@ -1,12 +1,12 @@
-"""Deterministic image transfer for Adaptive Atlas 0.5.1.
+"""Deterministic image transfer for Adaptive Atlas 0.5.2.
 
 This module transfers compatible Image Texture pixels directly; it never calls
 Blender's render/bake operators and therefore cannot include scene lighting or
 rendered shading. The complete source image maps to the complete canonical
 owned region, matching the already-generated ``AdaptiveAtlasUV`` transform.
 Base Color image transfer remains compatible with the accepted checkpoint.
-Base Color and Roughness share this one transfer backend; later channels remain
-deliberately unsupported here.
+Base Color, Roughness, and Metallic share this one transfer backend; later
+channels remain deliberately unsupported here.
 """
 
 from __future__ import annotations
@@ -50,6 +50,10 @@ class RoughnessTransferError(TextureTransferError):
     """A clean, artist-facing Roughness transfer failure."""
 
 
+class MetallicTransferError(TextureTransferError):
+    """A clean, artist-facing Metallic transfer failure."""
+
+
 @dataclass(frozen=True, slots=True)
 class TransferChannelDefinition:
     channel: str
@@ -63,6 +67,9 @@ TRANSFER_CHANNELS = {
     ),
     "ROUGHNESS": TransferChannelDefinition(
         "ROUGHNESS", "Roughness", RoughnessTransferError,
+    ),
+    "METALLIC": TransferChannelDefinition(
+        "METALLIC", "Metallic", MetallicTransferError,
     ),
 }
 
@@ -160,6 +167,11 @@ PreparedRoughnessRegion = PreparedTextureRegion
 MissingRoughnessSource = MissingTextureSource
 RoughnessTransferPreflight = TextureTransferPreflight
 RoughnessGenerationResult = AtlasTextureGenerationResult
+MetallicTransferPlan = TextureTransferPlan
+PreparedMetallicRegion = PreparedTextureRegion
+MissingMetallicSource = MissingTextureSource
+MetallicTransferPreflight = TextureTransferPreflight
+MetallicGenerationResult = AtlasTextureGenerationResult
 BaseColorSaveResult = GeneratedMapSaveResult
 
 
@@ -425,6 +437,12 @@ def format_missing_roughness_sources(
     return format_missing_texture_sources(issues)
 
 
+def format_missing_metallic_sources(
+    issues: Iterable[MissingMetallicSource],
+) -> str:
+    return format_missing_texture_sources(issues)
+
+
 def inspect_texture_transfer(
     project,
     objects: Iterable[object],
@@ -558,6 +576,13 @@ def inspect_roughness_transfer(
     return inspect_texture_transfer(project, objects, "ROUGHNESS")
 
 
+def inspect_metallic_transfer(
+    project,
+    objects: Iterable[object],
+) -> MetallicTransferPreflight:
+    return inspect_texture_transfer(project, objects, "METALLIC")
+
+
 def inspect_selected_texture_transfers(
     project,
     objects: Iterable[object],
@@ -599,6 +624,13 @@ def build_roughness_transfer_plans(
     return build_texture_transfer_plans(project, objects, "ROUGHNESS")
 
 
+def build_metallic_transfer_plans(
+    project,
+    objects: Iterable[object],
+) -> tuple[MetallicTransferPlan, ...]:
+    return build_texture_transfer_plans(project, objects, "METALLIC")
+
+
 def _prepared_channel_pixels(
     plan: TextureTransferPlan,
     source: Sequence[float],
@@ -611,7 +643,7 @@ def _prepared_channel_pixels(
         plan.region_size,
         force_opaque=False,
     )
-    if plan.channel == "ROUGHNESS" and plan.source_output == "Alpha":
+    if plan.channel in {"ROUGHNESS", "METALLIC"} and plan.source_output == "Alpha":
         for index in range(0, len(pixels), 4):
             value = pixels[index + 3]
             pixels[index:index + 4] = array("f", (value, value, value, 1.0))
@@ -648,6 +680,12 @@ def prepare_base_color_regions(
 def prepare_roughness_regions(
     plans: Iterable[RoughnessTransferPlan],
 ) -> tuple[PreparedRoughnessRegion, ...]:
+    return prepare_texture_regions(plans)
+
+
+def prepare_metallic_regions(
+    plans: Iterable[MetallicTransferPlan],
+) -> tuple[PreparedMetallicRegion, ...]:
     return prepare_texture_regions(plans)
 
 
@@ -745,6 +783,20 @@ def compose_roughness_atlas(
     )
 
 
+def compose_metallic_atlas(
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedMetallicRegion],
+) -> array:
+    return compose_texture_atlas(
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="METALLIC",
+    )
+
+
 def apply_texture_atlas(
     destination_image,
     *,
@@ -825,6 +877,22 @@ def apply_roughness_atlas(
     )
 
 
+def apply_metallic_atlas(
+    destination_image,
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedMetallicRegion],
+) -> None:
+    return apply_texture_atlas(
+        destination_image,
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="METALLIC",
+    )
+
+
 def _enabled_transfer_destinations(image_plan, channels: Iterable[str]):
     requested = tuple(dict.fromkeys(str(channel) for channel in channels))
     for channel in requested:
@@ -843,7 +911,7 @@ def generate_atlas_textures(
     objects,
     images,
     *,
-    channels: Iterable[str] = ("BASE_COLOR", "ROUGHNESS"),
+    channels: Iterable[str] = ("BASE_COLOR", "ROUGHNESS", "METALLIC"),
     allow_missing_sources: bool = False,
 ) -> AtlasTextureGenerationResult:
     """Generate enabled supported channels as one rollback-safe transaction."""
@@ -859,7 +927,7 @@ def generate_atlas_textures(
     if not destinations:
         return AtlasTextureGenerationResult(
             False,
-            "Enable the Base Color and/or Roughness Output Map before generating Atlas textures.",
+            "Enable the Base Color, Roughness, and/or Metallic Output Map before generating Atlas textures.",
         )
 
     destination_channels = tuple(item.output_id for item in destinations)
@@ -1050,6 +1118,22 @@ def generate_roughness_atlas(
         objects,
         images,
         channels=("ROUGHNESS",),
+        allow_missing_sources=allow_missing_sources,
+    )
+
+
+def generate_metallic_atlas(
+    project,
+    objects,
+    images,
+    *,
+    allow_missing_sources: bool = False,
+) -> MetallicGenerationResult:
+    return generate_atlas_textures(
+        project,
+        objects,
+        images,
+        channels=("METALLIC",),
         allow_missing_sources=allow_missing_sources,
     )
 

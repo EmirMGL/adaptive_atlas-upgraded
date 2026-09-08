@@ -1,4 +1,4 @@
-"""Milestone-boundary regressions for Adaptive Atlas 0.5.1 Roughness."""
+"""Roughness milestone regressions retained through Adaptive Atlas 0.5.2."""
 
 import ast
 from pathlib import Path
@@ -14,7 +14,7 @@ class RoughnessMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.5.1", manifest["version"])
+        self.assertEqual("0.5.2", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -30,16 +30,16 @@ class RoughnessMilestoneTests(unittest.TestCase):
         )
         self.assertEqual(5, schema_value)
 
-    def test_transfer_backend_supports_exactly_base_color_and_roughness(self):
+    def test_transfer_backend_preserves_base_color_and_roughness(self):
         source = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
-        self.assertIn("Base Color and Roughness share this one transfer backend", ast.get_docstring(tree))
+        self.assertIn("Base Color, Roughness, and Metallic share this one transfer backend", ast.get_docstring(tree))
         self.assertIn('"ROUGHNESS": TransferChannelDefinition', source)
         self.assertIn("inspect_roughness_transfer", source)
         self.assertIn("build_roughness_transfer_plans", source)
         self.assertIn("generate_roughness_atlas", source)
         self.assertIn("generate_atlas_textures", source)
-        self.assertNotIn('"METALLIC": TransferChannelDefinition', source)
+        self.assertIn('"METALLIC": TransferChannelDefinition', source)
         self.assertNotIn('"NORMAL": TransferChannelDefinition', source)
         self.assertNotIn('"AO": TransferChannelDefinition', source)
         self.assertNotIn("bpy.ops.object.bake", source)
@@ -51,7 +51,7 @@ class RoughnessMilestoneTests(unittest.TestCase):
         self.assertIn("inspect_selected_texture_transfers", operators)
         self.assertIn("output_roughness", operators)
         self.assertIn("Missing Texture Sources", operators)
-        self.assertIn("project.output_base_color or project.output_roughness", ui)
+        self.assertIn("or project.output_roughness", ui)
         self.assertIn('text="Save Generated Maps"', ui)
         self.assertIn('"adaptive_atlas.save_generated_map"', ui)
         self.assertIn("save_generated_maps", operators)
