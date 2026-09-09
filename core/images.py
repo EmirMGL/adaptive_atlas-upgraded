@@ -1,9 +1,10 @@
-"""Destination-image planning and creation for Adaptive Atlas 0.5.3.
+"""Destination-image planning and creation through Adaptive Atlas 0.6.1.
 
 This module plans and creates channel-aware destination image data-blocks and
 tracks whether a current-layout destination has completed pixel generation.
-Texture transfer and saving live in the separate transfer module; channel
-packing and material creation remain outside this milestone.
+Texture transfer and saving live in the separate transfer module; final
+material creation consumes this module's exact ownership/current-layout
+metadata. Channel packing remains outside this milestone.
 """
 
 from __future__ import annotations

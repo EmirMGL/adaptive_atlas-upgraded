@@ -21,6 +21,7 @@ from ..core.images import (
     PACKED_MAP_PROPERTY_BY_ID,
     create_destination_images,
 )
+from ..core.final_material import create_final_atlas_material
 from ..editor.analysis import validate_atlas_project
 from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
 from ..properties import migrate_project_schema
@@ -280,6 +281,43 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         return {"FINISHED"} if result.success else {"CANCELLED"}
 
 
+class ADAPTIVEATLAS_OT_create_final_material(bpy.types.Operator):
+    """Create or update the shared Principled Atlas material."""
+
+    bl_idname = "adaptive_atlas.create_final_material"
+    bl_label = "Create Final Atlas Material"
+    bl_description = (
+        "Create or update MAT_AdaptiveAtlas from current generated core PBR maps"
+    )
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        migrated, message = migrate_project_schema(context.scene)
+        if not migrated:
+            self.report({"ERROR"}, message)
+            return {"CANCELLED"}
+        project = context.scene.adaptive_atlas
+        if not project.initialized or not project.region_state_json:
+            self.report({"ERROR"}, "Initialize the Atlas layout first.")
+            return {"CANCELLED"}
+        validation = validate_atlas_project(context.scene)
+        if not validation.valid:
+            self.report({"ERROR"}, validation.issues[0].message)
+            return {"CANCELLED"}
+        result = create_final_atlas_material(
+            project,
+            bpy.data.images,
+            bpy.data.materials,
+        )
+        report_level = (
+            {"WARNING"}
+            if result.success and result.unavailable_channels
+            else ({"INFO"} if result.success else {"ERROR"})
+        )
+        self.report(report_level, result.message)
+        return {"FINISHED"} if result.success else {"CANCELLED"}
+
+
 class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
     """Save one exact latest generated map for the current Atlas."""
 
@@ -343,6 +381,7 @@ IMAGE_OPERATOR_CLASSES = (
     ADAPTIVEATLAS_OT_set_output_enabled,
     ADAPTIVEATLAS_OT_create_destination_images,
     ADAPTIVEATLAS_OT_generate_atlas_textures,
+    ADAPTIVEATLAS_OT_create_final_material,
     ADAPTIVEATLAS_OT_save_generated_map,
     ADAPTIVEATLAS_OT_save_generated_maps,
 )

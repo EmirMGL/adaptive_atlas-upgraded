@@ -1,4 +1,4 @@
-"""Deterministic image transfer for Adaptive Atlas 0.5.3.
+"""Deterministic image transfer through Adaptive Atlas 0.6.1.
 
 This module transfers compatible Image Texture pixels directly; it never calls
 Blender's render/bake operators and therefore cannot include scene lighting or

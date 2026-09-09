@@ -1,0 +1,358 @@
+"""Create the shared Adaptive Atlas Principled material for milestone 0.6.1.
+
+The material consumes only current generated core-PBR destinations from the
+existing image system.  It never searches by a partial name and never falls
+back to another channel, so disabled, missing, foreign, or stale images simply
+leave the corresponding Principled input at its defined default.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+
+from .images import (
+    CHANNEL_DEFINITIONS,
+    build_atlas_image_plan,
+    current_generated_destination_issue,
+)
+from .uv_generation import ADAPTIVE_ATLAS_UV_NAME
+
+
+FINAL_MATERIAL_NAME = "MAT_AdaptiveAtlas"
+MANAGED_MATERIAL_KEY = "adaptive_atlas_managed"
+PROJECT_MATERIAL_KEY = "adaptive_atlas_project"
+LAYOUT_MATERIAL_KEY = "adaptive_atlas_layout"
+CHANNELS_MATERIAL_KEY = "adaptive_atlas_channels"
+UV_MATERIAL_KEY = "adaptive_atlas_uv"
+
+CORE_MATERIAL_CHANNELS = (
+    "BASE_COLOR",
+    "ROUGHNESS",
+    "METALLIC",
+    "NORMAL",
+)
+
+_TEXTURE_NODE_NAMES = {
+    "BASE_COLOR": "Adaptive Atlas Base Color",
+    "ROUGHNESS": "Adaptive Atlas Roughness",
+    "METALLIC": "Adaptive Atlas Metallic",
+    "NORMAL": "Adaptive Atlas Normal",
+}
+
+
+class FinalMaterialError(RuntimeError):
+    """A clean failure while planning or building the final Atlas material."""
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialChannelBinding:
+    channel: str
+    label: str
+    image: object
+    image_name: str
+    is_data: bool
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailableMaterialChannel:
+    channel: str
+    label: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class FinalMaterialPlan:
+    atlas_name: str
+    layout_identity: str
+    uv_map_name: str
+    bindings: tuple[MaterialChannelBinding, ...]
+    unavailable: tuple[UnavailableMaterialChannel, ...]
+
+    @property
+    def connected_channels(self) -> tuple[str, ...]:
+        return tuple(binding.channel for binding in self.bindings)
+
+
+@dataclass(frozen=True, slots=True)
+class FinalMaterialResult:
+    success: bool
+    message: str
+    material: object | None = None
+    created: bool = False
+    reused: bool = False
+    connected_channels: tuple[str, ...] = ()
+    unavailable_channels: tuple[str, ...] = ()
+
+
+def _get_custom(data, key: str, default=None):
+    getter = getattr(data, "get", None)
+    if callable(getter):
+        return getter(key, default)
+    return getattr(data, key, default)
+
+
+def _set_custom(data, key: str, value) -> None:
+    try:
+        data[key] = value
+    except (TypeError, AttributeError):
+        setattr(data, key, value)
+
+
+def _socket(sockets, name: str):
+    getter = getattr(sockets, "get", None)
+    socket = getter(name) if callable(getter) else None
+    if socket is None:
+        socket = next(
+            (item for item in sockets if getattr(item, "name", "") == name),
+            None,
+        )
+    if socket is None:
+        raise FinalMaterialError(f"Required shader socket is unavailable: {name}")
+    return socket
+
+
+def build_final_material_plan(project, images) -> FinalMaterialPlan:
+    """Resolve exact current generated images for the supported core channels."""
+    image_plan = build_atlas_image_plan(project)
+    definitions = {item.channel: item for item in CHANNEL_DEFINITIONS}
+    destinations = {item.output_id: item for item in image_plan.destinations}
+    bindings = []
+    unavailable = []
+
+    for channel in CORE_MATERIAL_CHANNELS:
+        destination = destinations.get(channel)
+        if destination is None:
+            continue
+        definition = definitions[channel]
+        image = images.get(destination.image_name)
+        issue = current_generated_destination_issue(
+            image,
+            image_plan,
+            destination,
+        )
+        if issue is not None:
+            unavailable.append(
+                UnavailableMaterialChannel(channel, definition.label, issue)
+            )
+            continue
+        settings = getattr(image, "colorspace_settings", None)
+        actual_is_data = bool(getattr(settings, "is_data", False))
+        if actual_is_data != bool(definition.is_data):
+            expected = "Non-Color data" if definition.is_data else "color data"
+            raise FinalMaterialError(
+                f"The generated {definition.label} Atlas image is not configured "
+                f"as {expected}."
+            )
+        bindings.append(
+            MaterialChannelBinding(
+                channel,
+                definition.label,
+                image,
+                str(getattr(image, "name", destination.image_name)),
+                bool(definition.is_data),
+            )
+        )
+
+    return FinalMaterialPlan(
+        atlas_name=image_plan.atlas_name,
+        layout_identity=image_plan.layout_identity,
+        uv_map_name=ADAPTIVE_ATLAS_UV_NAME,
+        bindings=tuple(bindings),
+        unavailable=tuple(unavailable),
+    )
+
+
+def _set_principled_defaults(principled) -> None:
+    _socket(principled.inputs, "Base Color").default_value = (0.8, 0.8, 0.8, 1.0)
+    _socket(principled.inputs, "Roughness").default_value = 0.5
+    _socket(principled.inputs, "Metallic").default_value = 0.0
+
+
+def _configure_material(material, plan: FinalMaterialPlan) -> None:
+    material.use_nodes = True
+    if hasattr(material, "use_fake_user"):
+        material.use_fake_user = True
+    tree = getattr(material, "node_tree", None)
+    if tree is None:
+        raise FinalMaterialError("Blender did not create a shader node tree.")
+    nodes = tree.nodes
+    links = tree.links
+    nodes.clear()
+
+    uv_node = nodes.new("ShaderNodeUVMap")
+    uv_node.name = ADAPTIVE_ATLAS_UV_NAME
+    uv_node.label = ADAPTIVE_ATLAS_UV_NAME
+    uv_node.uv_map = ADAPTIVE_ATLAS_UV_NAME
+    uv_node.location = (-900.0, 100.0)
+
+    principled = nodes.new("ShaderNodeBsdfPrincipled")
+    principled.name = "Principled BSDF"
+    principled.location = (300.0, 80.0)
+    _set_principled_defaults(principled)
+
+    output = nodes.new("ShaderNodeOutputMaterial")
+    output.name = "Material Output"
+    output.location = (620.0, 80.0)
+    links.new(
+        _socket(principled.outputs, "BSDF"),
+        _socket(output.inputs, "Surface"),
+    )
+
+    y_positions = {
+        "BASE_COLOR": 420.0,
+        "ROUGHNESS": 160.0,
+        "METALLIC": -100.0,
+        "NORMAL": -420.0,
+    }
+    for binding in plan.bindings:
+        texture = nodes.new("ShaderNodeTexImage")
+        texture.name = _TEXTURE_NODE_NAMES[binding.channel]
+        texture.label = binding.label
+        texture.image = binding.image
+        texture.projection = "FLAT"
+        texture.extension = "CLIP"
+        texture.interpolation = "Linear"
+        texture.location = (-570.0, y_positions[binding.channel])
+        links.new(
+            _socket(uv_node.outputs, "UV"),
+            _socket(texture.inputs, "Vector"),
+        )
+
+        if binding.channel == "NORMAL":
+            normal_map = nodes.new("ShaderNodeNormalMap")
+            normal_map.name = "Adaptive Atlas Normal Map"
+            normal_map.label = "Tangent Normal"
+            normal_map.space = "TANGENT"
+            normal_map.uv_map = ADAPTIVE_ATLAS_UV_NAME
+            if hasattr(normal_map, "convention"):
+                normal_map.convention = "OPENGL"
+            _socket(normal_map.inputs, "Strength").default_value = 1.0
+            normal_map.location = (-110.0, y_positions[binding.channel])
+            links.new(
+                _socket(texture.outputs, "Color"),
+                _socket(normal_map.inputs, "Color"),
+            )
+            links.new(
+                _socket(normal_map.outputs, "Normal"),
+                _socket(principled.inputs, "Normal"),
+            )
+            continue
+
+        target_socket = {
+            "BASE_COLOR": "Base Color",
+            "ROUGHNESS": "Roughness",
+            "METALLIC": "Metallic",
+        }[binding.channel]
+        links.new(
+            _socket(texture.outputs, "Color"),
+            _socket(principled.inputs, target_socket),
+        )
+
+    _set_custom(material, MANAGED_MATERIAL_KEY, True)
+    _set_custom(material, PROJECT_MATERIAL_KEY, plan.atlas_name)
+    _set_custom(material, LAYOUT_MATERIAL_KEY, plan.layout_identity)
+    _set_custom(material, CHANNELS_MATERIAL_KEY, json.dumps(plan.connected_channels))
+    _set_custom(material, UV_MATERIAL_KEY, plan.uv_map_name)
+
+
+def _remove_material(materials, material) -> None:
+    try:
+        materials.remove(material, do_unlink=True)
+    except TypeError:
+        materials.remove(material)
+
+
+def _commit_replacement(materials, existing, staged) -> None:
+    """Atomically make a built staging material the named managed material."""
+    original_name = str(existing.name)
+    staged_name = str(staged.name)
+    remapped = False
+    try:
+        existing.name = f"{FINAL_MATERIAL_NAME}__Previous"
+        staged.name = FINAL_MATERIAL_NAME
+        remap = getattr(existing, "user_remap", None)
+        if not callable(remap):
+            raise FinalMaterialError("Blender material user remapping is unavailable.")
+        remap(staged)
+        remapped = True
+        _remove_material(materials, existing)
+    except Exception:
+        if remapped:
+            reverse_remap = getattr(staged, "user_remap", None)
+            if callable(reverse_remap):
+                try:
+                    reverse_remap(existing)
+                except Exception:
+                    pass
+        try:
+            staged.name = staged_name
+            existing.name = original_name
+        except Exception:
+            pass
+        raise
+
+
+def create_final_atlas_material(project, images, materials) -> FinalMaterialResult:
+    """Create or safely replace ``MAT_AdaptiveAtlas`` from current outputs."""
+    try:
+        plan = build_final_material_plan(project, images)
+    except Exception as error:
+        return FinalMaterialResult(False, f"Could not plan the final Atlas material: {error}")
+
+    existing = materials.get(FINAL_MATERIAL_NAME)
+    if existing is not None:
+        if not bool(_get_custom(existing, MANAGED_MATERIAL_KEY, False)):
+            return FinalMaterialResult(
+                False,
+                f"Material name is already in use: {FINAL_MATERIAL_NAME}",
+            )
+        if _get_custom(existing, PROJECT_MATERIAL_KEY, "") != plan.atlas_name:
+            return FinalMaterialResult(
+                False,
+                f"{FINAL_MATERIAL_NAME} belongs to another Adaptive Atlas project.",
+            )
+
+    material = None
+    try:
+        build_name = (
+            FINAL_MATERIAL_NAME
+            if existing is None
+            else f"{FINAL_MATERIAL_NAME}__Building"
+        )
+        material = materials.new(build_name)
+        _configure_material(material, plan)
+        if existing is not None:
+            _commit_replacement(materials, existing, material)
+    except Exception as error:
+        if material is not None and material is not existing:
+            try:
+                if materials.get(getattr(material, "name", "")) is material:
+                    _remove_material(materials, material)
+            except Exception:
+                pass
+        return FinalMaterialResult(
+            False,
+            f"Could not create the final Atlas material safely: {error}",
+        )
+
+    unavailable_channels = tuple(item.channel for item in plan.unavailable)
+    channel_text = (
+        ", ".join(binding.label for binding in plan.bindings)
+        if plan.bindings
+        else "Principled defaults only"
+    )
+    unavailable_text = ""
+    if plan.unavailable:
+        unavailable_text = " Unavailable enabled maps left at defaults: " + ", ".join(
+            item.label for item in plan.unavailable
+        ) + "."
+    return FinalMaterialResult(
+        True,
+        f"{FINAL_MATERIAL_NAME} ready ({channel_text}).{unavailable_text}",
+        material,
+        created=existing is None,
+        reused=existing is not None,
+        connected_channels=plan.connected_channels,
+        unavailable_channels=unavailable_channels,
+    )

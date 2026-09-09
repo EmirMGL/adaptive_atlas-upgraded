@@ -92,6 +92,16 @@ def _draw_output_configuration(layout, project) -> None:
         text="Generate Atlas Textures",
         icon="FILE_IMAGE",
     )
+    material_row = box.row()
+    material_row.enabled = bool(
+        project.initialized
+        and project.region_state_json
+    )
+    material_row.operator(
+        "adaptive_atlas.create_final_material",
+        text="Create Final Atlas Material",
+        icon="MATERIAL",
+    )
     save_row = box.row()
     save_row.enabled = bool(
         project.initialized

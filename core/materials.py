@@ -1,4 +1,4 @@
-"""Read-only Principled material analysis through Adaptive Atlas 0.5.3.
+"""Read-only Principled material analysis through Adaptive Atlas 0.6.1.
 
 The analyzer discovers only deterministic Image Texture paths that the V1
 transfer pipeline can consume later. It never creates nodes or images and it

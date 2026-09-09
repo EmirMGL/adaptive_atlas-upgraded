@@ -1,14 +1,35 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.5.3 adds image-backed tangent-space Normal transfer to the
-accepted Base Color, Roughness, and Metallic Atlas pipeline, with exact
-mixed-resolution alignment, vector-aware resampling, non-color handling,
-partial-source confirmation, and rollback-safe regeneration.
+atlases. Version 0.6.1 validates the complete Base Color, Roughness, Metallic,
+and Normal checkpoint and creates the shared `MAT_AdaptiveAtlas` Principled
+material from any enabled, generated subset of those maps.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. ORM pixel packing, rendered
-baking, the final atlas material, and optimized mesh output remain absent.
+baking, and optimized mesh output remain absent.
+
+## 0.6.1 final atlas material
+
+- **Create Final Atlas Material** creates or safely updates
+  `MAT_AdaptiveAtlas` without modifying source objects or source materials.
+- One explicit `AdaptiveAtlasUV` UV Map node drives every connected Atlas Image
+  Texture. Base Color, Roughness, and Metallic connect to their matching
+  Principled inputs; Normal uses a tangent-space OpenGL Normal Map node with
+  strength 1 before the Principled Normal input.
+- Only exact current generated images owned by the active Atlas/output channel
+  and current layout are eligible. Disabled, missing, stale, foreign, or
+  ungenerated maps never fall back to another image or channel. Unavailable
+  inputs remain on defined Principled defaults.
+- Color/data interpretation is validated before material creation. Base Color
+  remains color data; Roughness, Metallic, and Normal remain Non-Color data.
+- Rebuilding an existing managed material is staged before it replaces the
+  previous data-block, and existing material users are remapped to the rebuilt
+  result.
+- Project schema remains version 5; no migration is required from 0.5.3.
+- `scripts/blender_acceptance_0_6_1.py` prints distinct **CHECKPOINT D — Core
+  PBR Atlas** and **0.6.1 — Final Atlas Material** automated sections, followed
+  by a separate short manual visual checklist.
 
 ## 0.5.3 tangent-space Normal
 
