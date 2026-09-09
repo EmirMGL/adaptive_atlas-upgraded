@@ -9,7 +9,12 @@ from ..core.constants import (
     available_requested_resolutions,
 )
 from ..core.materials import analyze_object_materials
-from ..core.images import CHANNEL_DEFINITIONS
+from ..core.images import (
+    CHANNEL_DEFINITIONS,
+    build_atlas_image_plan,
+    current_destination_unsaved_issue,
+    current_generated_destination_issue,
+)
 from ..core.uv import analyze_source_uv
 from ..editor import clear_editor_states
 from ..operators.canvas import canvas_is_open
@@ -49,6 +54,18 @@ def _draw_output_configuration(layout, project) -> None:
     """Draw saved output intent as immediately legible toggle buttons."""
     box = layout.box()
     box.label(text="OUTPUT MAPS", icon="IMAGE_DATA")
+    box.prop(project, "output_overwrite_policy")
+    try:
+        output_plan = build_atlas_image_plan(project)
+        destinations = {
+            destination.output_id: destination
+            for destination in output_plan.destinations
+        }
+        output_plan_error = ""
+    except Exception as error:
+        output_plan = None
+        destinations = {}
+        output_plan_error = str(error)
     column = box.column(align=True)
     for index, definition in enumerate(CHANNEL_DEFINITIONS):
         active = bool(getattr(project, definition.property_name))
@@ -73,8 +90,50 @@ def _draw_output_configuration(layout, project) -> None:
             icon="FILE_TICK",
         )
         save.output_id = definition.channel
+        settings = column.row(align=True)
+        settings.enabled = active
+        settings.prop(
+            project,
+            definition.file_format_property,
+            text="Format",
+        )
+        settings.prop(
+            project,
+            definition.filename_property,
+            text="Filename",
+        )
+        destination = destinations.get(definition.channel)
+        if active and destination is not None and output_plan is not None:
+            image = bpy.data.images.get(destination.image_name)
+            current_issue = current_generated_destination_issue(
+                image,
+                output_plan,
+                destination,
+            )
+            if current_issue is None:
+                try:
+                    filepath = bpy.path.abspath(destination.save_path)
+                except Exception:
+                    filepath = ""
+                unsaved_issue = current_destination_unsaved_issue(
+                    image,
+                    output_plan,
+                    destination,
+                    filepath=filepath,
+                )
+                settings.label(
+                    text="Unsaved" if unsaved_issue else "Saved",
+                    icon="ERROR" if unsaved_issue else "CHECKMARK",
+                )
+            else:
+                settings.label(text="Not Generated", icon="IMAGE_DATA")
         if index + 1 < len(CHANNEL_DEFINITIONS):
             column.separator(factor=0.12)
+
+    if output_plan_error:
+        error_row = box.row()
+        error_row.alert = True
+        error_row.label(text=output_plan_error, icon="ERROR")
 
     generate_row = box.row()
     generate_row.enabled = bool(
@@ -121,6 +180,13 @@ def _draw_output_configuration(layout, project) -> None:
         "adaptive_atlas.save_generated_maps",
         text="Save Generated Maps",
         icon="FILE_TICK",
+    )
+    validate_row = box.row()
+    validate_row.enabled = bool(project.initialized and project.region_state_json)
+    validate_row.operator(
+        "adaptive_atlas.validate_texture_output",
+        text="Validate Texture Output",
+        icon="CHECKMARK",
     )
 
 

@@ -162,7 +162,7 @@ def main():
     )
 
     print("\n=== 0.6.2 — Non-destructive Output Objects ===")
-    check("Extension version is 0.6.2", manifest.get("version") == "0.6.2")
+    check("Extension version is 0.6.3", manifest.get("version") == "0.6.3")
     check("Persistent project schema remains version 5", properties.PROJECT_DATA_SCHEMA_VERSION == 5)
 
     token = uuid.uuid4().hex[:8]

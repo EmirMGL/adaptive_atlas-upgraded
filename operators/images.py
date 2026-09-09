@@ -14,6 +14,8 @@ from ..core.baking import (
     inspect_selected_texture_transfers,
     save_generated_map,
     save_generated_maps,
+    unsaved_generated_channels,
+    validate_texture_output,
 )
 from ..core.images import (
     CHANNEL_DEFINITIONS,
@@ -145,6 +147,16 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         default="",
         options={"HIDDEN", "SKIP_SAVE"},
     )
+    confirmed_unsaved_signature: StringProperty(
+        name="Confirmed Unsaved Atlas Images",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    unsaved_image_details: StringProperty(
+        name="Unsaved Atlas Image Details",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
 
     def _validated_scope(self, context):
         migrated, message = migrate_project_schema(context.scene)
@@ -173,6 +185,8 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
     def invoke(self, context, _event):
         self.confirmed_missing_signature = ""
         self.missing_source_details = ""
+        self.confirmed_unsaved_signature = ""
+        self.unsaved_image_details = ""
         scope = self._validated_scope(context)
         if scope is None:
             return {"CANCELLED"}
@@ -191,10 +205,15 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                 channels,
             )
             missing_sources = _combined_missing_sources(preflights)
+            unsaved = unsaved_generated_channels(
+                project,
+                bpy.data.images,
+                resolve_path=bpy.path.abspath,
+            )
         except TextureTransferError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        if not missing_sources:
+        if not missing_sources and not unsaved:
             return self.execute(context)
 
         self.confirmed_missing_signature = json.dumps(tuple(
@@ -204,10 +223,12 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         self.missing_source_details = "\n".join(
             issue.display_message for issue in missing_sources
         )
+        self.confirmed_unsaved_signature = json.dumps(unsaved)
+        self.unsaved_image_details = "\n".join(unsaved)
         return context.window_manager.invoke_props_dialog(
             self,
             width=560,
-            title="Missing Texture Sources",
+            title="Atlas Texture Generation Confirmation",
             confirm_text="Continue",
             cancel_default=True,
         )
@@ -215,14 +236,22 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
     def draw(self, context):
         del context
         layout = self.layout
-        box = layout.box()
-        box.label(text="Missing supported texture sources", icon="ERROR")
-        box.label(text="The following allocated object/channel sources are unsupported:")
-        for line in self.missing_source_details.splitlines():
-            box.label(text=line)
-        box.separator()
-        box.label(text="Continue with available sources?")
-        box.label(text="Missing regions will use their defined channel backgrounds.")
+        if self.unsaved_image_details:
+            box = layout.box()
+            box.label(text="Unsaved generated Atlas images", icon="ERROR")
+            box.label(text="Regeneration will replace these in-memory pixels:")
+            for line in self.unsaved_image_details.splitlines():
+                box.label(text=line)
+            box.label(text="Save them first or continue to discard those unsaved pixels.")
+        if self.missing_source_details:
+            box = layout.box()
+            box.label(text="Missing supported texture sources", icon="ERROR")
+            box.label(text="The following allocated object/channel sources are unsupported:")
+            for line in self.missing_source_details.splitlines():
+                box.label(text=line)
+            box.separator()
+            box.label(text="Continue with available sources?")
+            box.label(text="Missing regions will use their defined channel backgrounds.")
 
     def execute(self, context):
         scope = self._validated_scope(context)
@@ -251,6 +280,20 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                 (issue.channel, issue.object_name, issue.reason)
                 for issue in missing_sources
             )
+            unsaved = unsaved_generated_channels(
+                project,
+                bpy.data.images,
+                resolve_path=bpy.path.abspath,
+            )
+            confirmed_unsaved = tuple(
+                json.loads(self.confirmed_unsaved_signature or "[]")
+            )
+            if unsaved and confirmed_unsaved != unsaved:
+                self.report(
+                    {"WARNING"},
+                    "Unsaved Atlas image state changed; review the warning and run generation again.",
+                )
+                return {"CANCELLED"}
             if missing_sources:
                 if not confirmed_signature:
                     self.report(
@@ -329,6 +372,53 @@ class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
     bl_options = {"REGISTER"}
 
     output_id: EnumProperty(name="Output Map", items=_OUTPUT_ITEMS[:-1])
+    confirmed_overwrite: BoolProperty(
+        name="Confirm Overwrite",
+        default=False,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    overwrite_details: StringProperty(
+        name="Overwrite Details",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
+    def invoke(self, context, _event):
+        self.confirmed_overwrite = False
+        self.overwrite_details = ""
+        project = context.scene.adaptive_atlas
+        validation = validate_texture_output(
+            project,
+            bpy.data.images,
+            output_ids=(self.output_id,),
+            require_generated=True,
+            resolve_path=bpy.path.abspath,
+        )
+        if not validation.valid:
+            self.report({"ERROR"}, validation.message)
+            return {"CANCELLED"}
+        if (
+            validation.existing_filepaths
+            and project.output_overwrite_policy == "CONFIRM"
+        ):
+            self.confirmed_overwrite = True
+            self.overwrite_details = "\n".join(validation.existing_filepaths)
+            return context.window_manager.invoke_props_dialog(
+                self,
+                width=520,
+                title="Replace Existing Atlas Texture?",
+                confirm_text="Replace",
+                cancel_default=True,
+            )
+        return self.execute(context)
+
+    def draw(self, context):
+        del context
+        box = self.layout.box()
+        box.label(text="Existing generated output will be replaced", icon="ERROR")
+        for filepath in self.overwrite_details.splitlines():
+            box.label(text=filepath)
+        box.label(text="Source and unrelated image paths remain protected.")
 
     def execute(self, context):
         migrated, message = migrate_project_schema(context.scene)
@@ -344,6 +434,10 @@ class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
             bpy.data.images,
             self.output_id,
             resolve_path=bpy.path.abspath,
+            overwrite=(
+                project.output_overwrite_policy == "OVERWRITE"
+                or self.confirmed_overwrite
+            ),
         )
         self.report({"INFO"} if result.success else {"WARNING"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
@@ -359,6 +453,52 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
     )
     bl_options = {"REGISTER"}
 
+    confirmed_overwrite: BoolProperty(
+        name="Confirm Overwrite",
+        default=False,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    overwrite_details: StringProperty(
+        name="Overwrite Details",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
+    def invoke(self, context, _event):
+        self.confirmed_overwrite = False
+        self.overwrite_details = ""
+        project = context.scene.adaptive_atlas
+        validation = validate_texture_output(
+            project,
+            bpy.data.images,
+            resolve_path=bpy.path.abspath,
+        )
+        if not validation.valid:
+            self.report({"ERROR"}, validation.message)
+            return {"CANCELLED"}
+        if (
+            validation.existing_filepaths
+            and project.output_overwrite_policy == "CONFIRM"
+        ):
+            self.confirmed_overwrite = True
+            self.overwrite_details = "\n".join(validation.existing_filepaths)
+            return context.window_manager.invoke_props_dialog(
+                self,
+                width=560,
+                title="Replace Existing Atlas Textures?",
+                confirm_text="Replace",
+                cancel_default=True,
+            )
+        return self.execute(context)
+
+    def draw(self, context):
+        del context
+        box = self.layout.box()
+        box.label(text="Existing generated outputs will be replaced", icon="ERROR")
+        for filepath in self.overwrite_details.splitlines():
+            box.label(text=filepath)
+        box.label(text="Source and unrelated image paths remain protected.")
+
     def execute(self, context):
         migrated, message = migrate_project_schema(context.scene)
         if not migrated:
@@ -372,9 +512,45 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
             project,
             bpy.data.images,
             resolve_path=bpy.path.abspath,
+            overwrite=(
+                project.output_overwrite_policy == "OVERWRITE"
+                or self.confirmed_overwrite
+            ),
         )
         self.report({"INFO"} if result.success else {"ERROR"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
+
+
+class ADAPTIVEATLAS_OT_validate_texture_output(bpy.types.Operator):
+    """Validate texture filenames, paths, generated images, and overwrite policy."""
+
+    bl_idname = "adaptive_atlas.validate_texture_output"
+    bl_label = "Validate Texture Output"
+    bl_description = "Validate selected Atlas texture output without writing files"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        migrated, message = migrate_project_schema(context.scene)
+        if not migrated:
+            self.report({"ERROR"}, message)
+            return {"CANCELLED"}
+        result = validate_texture_output(
+            context.scene.adaptive_atlas,
+            bpy.data.images,
+            require_generated=True,
+            resolve_path=bpy.path.abspath,
+        )
+        if not result.valid:
+            self.report({"ERROR"}, result.message)
+            return {"CANCELLED"}
+        details = []
+        if result.unsaved_channels:
+            details.append("unsaved: " + ", ".join(result.unsaved_channels))
+        if result.existing_filepaths:
+            details.append(f"existing files: {len(result.existing_filepaths)}")
+        message = result.message + (" " + "; ".join(details) if details else "")
+        self.report({"INFO"}, message)
+        return {"FINISHED"}
 
 
 IMAGE_OPERATOR_CLASSES = (
@@ -384,4 +560,5 @@ IMAGE_OPERATOR_CLASSES = (
     ADAPTIVEATLAS_OT_create_final_material,
     ADAPTIVEATLAS_OT_save_generated_map,
     ADAPTIVEATLAS_OT_save_generated_maps,
+    ADAPTIVEATLAS_OT_validate_texture_output,
 )

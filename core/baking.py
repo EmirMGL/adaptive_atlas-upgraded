@@ -1,4 +1,4 @@
-"""Deterministic image transfer through Adaptive Atlas 0.6.1.
+"""Deterministic image transfer and texture output through Adaptive Atlas 0.6.3.
 
 This module transfers compatible Image Texture pixels directly; it never calls
 Blender's render/bake operators and therefore cannot include scene lighting or
@@ -24,9 +24,11 @@ from .images import (
     _snapshot_image_configuration,
     build_atlas_image_plan,
     create_destination_images,
+    current_destination_unsaved_issue,
     current_generated_destination_issue,
     is_current_generated_destination,
     mark_destination_generated,
+    mark_destination_saved,
 )
 from .materials import analyze_object_materials
 from .uv import find_uv_layer, uv_layer_coordinates
@@ -165,6 +167,23 @@ class GeneratedMapsSaveResult:
     message: str
     filepaths: tuple[str, ...] = ()
     skipped_channels: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TextureOutputValidationIssue:
+    severity: str
+    message: str
+    output_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TextureOutputValidationResult:
+    valid: bool
+    message: str
+    issues: tuple[TextureOutputValidationIssue, ...] = ()
+    existing_filepaths: tuple[str, ...] = ()
+    unsaved_channels: tuple[str, ...] = ()
+    saveable_channels: tuple[str, ...] = ()
 
 
 # Accepted 0.5.0 public names remain valid for existing callers and tests.
@@ -1399,14 +1418,252 @@ def _path_collides_with_other_image(
     return False
 
 
-def _save_image_copy(image, filepath: str, make_directories) -> None:
+def _save_managed_image(
+    image,
+    destination,
+    filepath: str,
+    make_directories,
+) -> None:
+    """Save a managed destination, restoring its settings on failure."""
     directory = os.path.dirname(filepath)
     if directory:
         make_directories(directory, exist_ok=True)
     save = getattr(image, "save", None)
     if not callable(save):
         raise TextureTransferError("Blender image save API is unavailable.")
-    save(filepath=filepath, quality=0, save_copy=True)
+    old_format = getattr(image, "file_format", None)
+    old_filepath = getattr(image, "filepath_raw", None)
+    try:
+        if old_format is not None:
+            image.file_format = destination.file_format
+        if old_filepath is not None:
+            image.filepath_raw = filepath
+        # This is an Adaptive Atlas-managed destination, not a source image.
+        # Saving it normally clears Blender's dirty flag and makes subsequent
+        # unsaved-image checks meaningful.
+        save(filepath=filepath, quality=0, save_copy=False)
+    except Exception:
+        if old_format is not None:
+            image.file_format = old_format
+        if old_filepath is not None:
+            image.filepath_raw = old_filepath
+        raise
+
+
+def validate_texture_output(
+    project,
+    images,
+    *,
+    output_ids: tuple[str, ...] | None = None,
+    require_generated: bool = False,
+    resolve_path=None,
+    path_exists=os.path.exists,
+    path_is_dir=os.path.isdir,
+    path_access=os.access,
+) -> TextureOutputValidationResult:
+    """Validate selected standalone texture output without writing anything."""
+    issues = []
+    existing = []
+    unsaved = []
+    saveable = []
+    try:
+        plan = build_atlas_image_plan(project)
+    except Exception as error:
+        issue = TextureOutputValidationIssue("ERROR", str(error))
+        return TextureOutputValidationResult(False, str(error), (issue,))
+
+    destinations = tuple(
+        destination
+        for destination in plan.destinations
+        if destination.standalone_export and not destination.packed
+        and (output_ids is None or destination.output_id in output_ids)
+    )
+    if not destinations:
+        message = "Select at least one standalone Output Map first."
+        return TextureOutputValidationResult(
+            False,
+            message,
+            (TextureOutputValidationIssue("ERROR", message),),
+        )
+    configured_directory = str(
+        getattr(project, "output_directory", "") or ""
+    ).strip()
+    if not configured_directory:
+        message = "Choose a valid Output Directory first."
+        return TextureOutputValidationResult(
+            False,
+            message,
+            (TextureOutputValidationIssue("ERROR", message),),
+        )
+    try:
+        resolved_directory = _resolved_path(configured_directory, resolve_path)
+    except Exception as error:
+        message = f"Could not resolve the Output Directory: {error}"
+        return TextureOutputValidationResult(
+            False,
+            message,
+            (TextureOutputValidationIssue("ERROR", message),),
+        )
+    if path_exists(resolved_directory) and not path_is_dir(resolved_directory):
+        issues.append(TextureOutputValidationIssue(
+            "ERROR",
+            f"Output Directory is an existing file: {resolved_directory}",
+        ))
+    else:
+        writable_parent = resolved_directory
+        while writable_parent and not path_exists(writable_parent):
+            parent = os.path.dirname(writable_parent)
+            if parent == writable_parent:
+                break
+            writable_parent = parent
+        if (
+            not writable_parent
+            or not path_exists(writable_parent)
+            or not path_is_dir(writable_parent)
+            or not path_access(writable_parent, os.W_OK)
+        ):
+            issues.append(TextureOutputValidationIssue(
+                "ERROR",
+                f"Output Directory is not writable: {resolved_directory}",
+            ))
+
+    overwrite_policy = str(
+        getattr(project, "output_overwrite_policy", "CONFIRM") or "CONFIRM"
+    )
+    if overwrite_policy not in {"NEVER", "CONFIRM", "OVERWRITE"}:
+        issues.append(TextureOutputValidationIssue(
+            "ERROR",
+            f"Unknown texture overwrite policy: {overwrite_policy}",
+        ))
+
+    resolved_paths = []
+    for destination in destinations:
+        label = _channel_label(plan, destination.output_id)
+        try:
+            filepath = _resolved_path(destination.save_path, resolve_path)
+        except Exception as error:
+            issues.append(TextureOutputValidationIssue(
+                "ERROR",
+                f"Could not resolve the {label} output path: {error}",
+                destination.output_id,
+            ))
+            continue
+        if not filepath:
+            issues.append(TextureOutputValidationIssue(
+                "ERROR",
+                f"{label} has no output path.",
+                destination.output_id,
+            ))
+            continue
+        resolved_paths.append((destination, filepath, label))
+        if path_is_dir(filepath):
+            issues.append(TextureOutputValidationIssue(
+                "ERROR",
+                f"{label} output path is a directory, not a file: {filepath}",
+                destination.output_id,
+            ))
+            continue
+        image = images.get(destination.image_name)
+        current_issue = current_generated_destination_issue(
+            image,
+            plan,
+            destination,
+        )
+        if current_issue is not None:
+            issues.append(TextureOutputValidationIssue(
+                "ERROR" if require_generated else "WARNING",
+                f"The latest generated {label} map {current_issue}.",
+                destination.output_id,
+            ))
+        else:
+            saveable.append(label)
+            unsaved_issue = current_destination_unsaved_issue(
+                image,
+                plan,
+                destination,
+                filepath=filepath,
+                path_exists=path_exists,
+            )
+            if unsaved_issue is not None:
+                unsaved.append(label)
+        if _path_collides_with_other_image(
+            image,
+            filepath,
+            images,
+            resolve_path,
+        ):
+            issues.append(TextureOutputValidationIssue(
+                "ERROR",
+                f"Refusing to overwrite a source or unrelated image file: {filepath}",
+                destination.output_id,
+            ))
+        if path_exists(filepath):
+            existing.append(filepath)
+            severity = "ERROR" if overwrite_policy == "NEVER" else "WARNING"
+            issues.append(TextureOutputValidationIssue(
+                severity,
+                f"Output file already exists: {filepath}",
+                destination.output_id,
+            ))
+
+    normalized = tuple(os.path.normcase(path) for _destination, path, _label in resolved_paths)
+    if len(set(normalized)) != len(normalized):
+        issues.append(TextureOutputValidationIssue(
+            "ERROR",
+            "Generated output maps resolve to duplicate file paths.",
+        ))
+
+    errors = tuple(issue for issue in issues if issue.severity == "ERROR")
+    valid = not errors
+    if valid:
+        message = (
+            f"Texture output is valid for {len(destinations)} selected map"
+            f"{'s' if len(destinations) != 1 else ''}."
+        )
+    else:
+        message = errors[0].message
+    return TextureOutputValidationResult(
+        valid,
+        message,
+        tuple(issues),
+        tuple(existing),
+        tuple(unsaved),
+        tuple(saveable),
+    )
+
+
+def unsaved_generated_channels(
+    project,
+    images,
+    *,
+    resolve_path=None,
+    path_exists=os.path.exists,
+) -> tuple[str, ...]:
+    """Return current generated standalone maps with pixels not safely saved."""
+    try:
+        plan = build_atlas_image_plan(project)
+    except Exception:
+        return ()
+    unsaved = []
+    for destination in plan.destinations:
+        if not destination.standalone_export or destination.packed:
+            continue
+        image = images.get(destination.image_name)
+        if not is_current_generated_destination(image, plan, destination):
+            continue
+        try:
+            filepath = _resolved_path(destination.save_path, resolve_path)
+        except Exception:
+            filepath = ""
+        if current_destination_unsaved_issue(
+            image,
+            plan,
+            destination,
+            filepath=filepath,
+            path_exists=path_exists,
+        ) is not None:
+            unsaved.append(_channel_label(plan, destination.output_id))
+    return tuple(unsaved)
 
 
 def save_generated_map(
@@ -1417,6 +1674,7 @@ def save_generated_map(
     resolve_path=None,
     path_exists=os.path.exists,
     make_directories=os.makedirs,
+    overwrite: bool = False,
 ) -> GeneratedMapSaveResult:
     """Save exactly one latest current-Atlas generated output map."""
     try:
@@ -1439,7 +1697,7 @@ def save_generated_map(
             f"Refusing to overwrite a source or unrelated image file: {filepath}",
             output_id=str(output_id),
         )
-    if path_exists(filepath):
+    if path_exists(filepath) and not overwrite:
         return GeneratedMapSaveResult(
             False,
             f"Output file already exists; no file was overwritten: {filepath}",
@@ -1447,7 +1705,8 @@ def save_generated_map(
         )
 
     try:
-        _save_image_copy(image, filepath, make_directories)
+        _save_managed_image(image, _destination, filepath, make_directories)
+        mark_destination_saved(image, _destination, filepath)
     except Exception as error:
         return GeneratedMapSaveResult(
             False,
@@ -1469,6 +1728,7 @@ def save_generated_maps(
     resolve_path=None,
     path_exists=os.path.exists,
     make_directories=os.makedirs,
+    overwrite: bool = False,
 ) -> GeneratedMapsSaveResult:
     """Save current generated standalone maps; missing channels are skipped."""
     try:
@@ -1528,7 +1788,7 @@ def save_generated_maps(
             skipped_channels=tuple(skipped),
         )
     for _destination, _image, filepath, _label in candidates:
-        if path_exists(filepath):
+        if path_exists(filepath) and not overwrite:
             return GeneratedMapsSaveResult(
                 False,
                 f"Output file already exists; nothing was saved: {filepath}",
@@ -1537,8 +1797,9 @@ def save_generated_maps(
 
     saved = []
     try:
-        for _destination, image, filepath, _label in candidates:
-            _save_image_copy(image, filepath, make_directories)
+        for destination, image, filepath, _label in candidates:
+            _save_managed_image(image, destination, filepath, make_directories)
+            mark_destination_saved(image, destination, filepath)
             saved.append(filepath)
     except Exception as error:
         return GeneratedMapsSaveResult(
@@ -1568,6 +1829,7 @@ def save_base_color_atlas(
     resolve_path=None,
     path_exists=os.path.exists,
     make_directories=os.makedirs,
+    overwrite: bool = False,
 ) -> BaseColorSaveResult:
     """Compatibility wrapper for the accepted 0.5.0 Base Color save API."""
     return save_generated_map(
@@ -1577,4 +1839,5 @@ def save_base_color_atlas(
         resolve_path=resolve_path,
         path_exists=path_exists,
         make_directories=make_directories,
+        overwrite=overwrite,
     )

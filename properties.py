@@ -23,6 +23,17 @@ from .utils.property_sync import lock_update_is_suppressed
 
 PROJECT_DATA_SCHEMA_VERSION = 5
 
+OUTPUT_FILE_FORMAT_ITEMS = (
+    ("PNG", "PNG", "Lossless Portable Network Graphics"),
+    ("TIFF", "TIFF", "Lossless Tagged Image File Format"),
+)
+
+OUTPUT_OVERWRITE_POLICY_ITEMS = (
+    ("NEVER", "Never", "Refuse to replace any existing output file"),
+    ("CONFIRM", "Confirm", "Ask before replacing existing generated output files"),
+    ("OVERWRITE", "Overwrite", "Replace existing generated output files without another prompt"),
+)
+
 OUTPUT_CONFIGURATION_FIELDS = (
     "output_base_color",
     "output_roughness",
@@ -32,6 +43,21 @@ OUTPUT_CONFIGURATION_FIELDS = (
     "output_emission",
     "output_alpha",
     "packed_orm",
+    "output_overwrite_policy",
+    "output_base_color_filename",
+    "output_base_color_format",
+    "output_roughness_filename",
+    "output_roughness_format",
+    "output_metallic_filename",
+    "output_metallic_format",
+    "output_normal_filename",
+    "output_normal_format",
+    "output_ao_filename",
+    "output_ao_format",
+    "output_emission_filename",
+    "output_emission_format",
+    "output_alpha_filename",
+    "output_alpha_format",
 )
 
 
@@ -121,9 +147,16 @@ class ADAPTIVEATLAS_PG_project(bpy.types.PropertyGroup):
 
     output_directory: StringProperty(
         name="Output Directory",
-        description="Directory reserved for later atlas outputs",
+        description="Directory where selected Atlas texture files are saved",
         default="//",
         subtype="DIR_PATH",
+    )
+
+    output_overwrite_policy: EnumProperty(
+        name="Overwrite",
+        description="Policy for existing Adaptive Atlas texture output files",
+        items=OUTPUT_OVERWRITE_POLICY_ITEMS,
+        default="CONFIRM",
     )
 
     output_base_color: BoolProperty(
@@ -166,6 +199,77 @@ class ADAPTIVEATLAS_PG_project(bpy.types.PropertyGroup):
         name="Alpha",
         description="Create Alpha as a standalone Atlas output",
         default=False,
+    )
+
+    output_base_color_filename: StringProperty(
+        name="Base Color Filename",
+        description="Optional Base Color filename; the selected format adds its extension",
+        default="",
+    )
+    output_base_color_format: EnumProperty(
+        name="Base Color Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
+    )
+    output_roughness_filename: StringProperty(
+        name="Roughness Filename",
+        description="Optional Roughness filename; the selected format adds its extension",
+        default="",
+    )
+    output_roughness_format: EnumProperty(
+        name="Roughness Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
+    )
+    output_metallic_filename: StringProperty(
+        name="Metallic Filename",
+        description="Optional Metallic filename; the selected format adds its extension",
+        default="",
+    )
+    output_metallic_format: EnumProperty(
+        name="Metallic Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
+    )
+    output_normal_filename: StringProperty(
+        name="Normal Filename",
+        description="Optional Normal filename; the selected format adds its extension",
+        default="",
+    )
+    output_normal_format: EnumProperty(
+        name="Normal Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
+    )
+    output_ao_filename: StringProperty(
+        name="Ambient Occlusion Filename",
+        description="Optional Ambient Occlusion filename; the selected format adds its extension",
+        default="",
+    )
+    output_ao_format: EnumProperty(
+        name="Ambient Occlusion Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
+    )
+    output_emission_filename: StringProperty(
+        name="Emission Filename",
+        description="Optional Emission filename; the selected format adds its extension",
+        default="",
+    )
+    output_emission_format: EnumProperty(
+        name="Emission Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
+    )
+    output_alpha_filename: StringProperty(
+        name="Alpha Filename",
+        description="Optional Alpha filename; the selected format adds its extension",
+        default="",
+    )
+    output_alpha_format: EnumProperty(
+        name="Alpha Format",
+        items=OUTPUT_FILE_FORMAT_ITEMS,
+        default="PNG",
     )
 
     packed_orm: BoolProperty(
@@ -391,7 +495,7 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
         str(getattr(data, "source_uv_layer", "")) for data in allocations
     )
     output_configuration_before = tuple(
-        bool(getattr(project, field, False))
+        getattr(project, field, False)
         for field in OUTPUT_CONFIGURATION_FIELDS
     )
     schema_before = version

@@ -1,4 +1,4 @@
-"""Destination-image planning and creation through Adaptive Atlas 0.6.1.
+"""Destination-image planning and creation through Adaptive Atlas 0.6.3.
 
 This module plans and creates channel-aware destination image data-blocks and
 tracks whether a current-layout destination has completed pixel generation.
@@ -22,6 +22,15 @@ LAYOUT_IMAGE_KEY = "adaptive_atlas_layout"
 STANDALONE_IMAGE_KEY = "adaptive_atlas_standalone"
 PACKED_IMAGE_KEY = "adaptive_atlas_packed"
 GENERATED_IMAGE_KEY = "adaptive_atlas_generated"
+FILE_FORMAT_IMAGE_KEY = "adaptive_atlas_file_format"
+SAVED_IMAGE_KEY = "adaptive_atlas_saved"
+SAVED_PATH_IMAGE_KEY = "adaptive_atlas_saved_path"
+SAVED_FORMAT_IMAGE_KEY = "adaptive_atlas_saved_format"
+
+FILE_FORMAT_EXTENSIONS = {
+    "PNG": ".png",
+    "TIFF": ".tif",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +41,14 @@ class ChannelDefinition:
     suffix: str
     is_data: bool
     default_fill: tuple[float, float, float, float]
+
+    @property
+    def filename_property(self) -> str:
+        return f"output_{self.channel.lower()}_filename"
+
+    @property
+    def file_format_property(self) -> str:
+        return f"output_{self.channel.lower()}_format"
 
 
 CHANNEL_DEFINITIONS = (
@@ -84,6 +101,7 @@ class ChannelMetadata:
     standalone_export: bool
     is_data: bool
     default_fill: tuple[float, float, float, float]
+    file_format: str
     filename: str
     save_path: str
     packed_maps: tuple[str, ...]
@@ -95,6 +113,7 @@ class ImageDestination:
 
     output_id: str
     image_name: str
+    file_format: str
     filename: str
     save_path: str
     width: int
@@ -129,6 +148,57 @@ def safe_atlas_name(value: object) -> str:
     name = str(value or "").strip()
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
     return name or "AdaptiveAtlas"
+
+
+_WINDOWS_RESERVED_FILENAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{index}" for index in range(1, 10)),
+    *(f"LPT{index}" for index in range(1, 10)),
+}
+
+
+def _channel_file_format(project, definition: ChannelDefinition) -> str:
+    file_format = str(
+        getattr(project, definition.file_format_property, "PNG") or "PNG"
+    ).upper()
+    if file_format not in FILE_FORMAT_EXTENSIONS:
+        raise ValueError(
+            f"{definition.label} uses an unsupported output format: {file_format}"
+        )
+    return file_format
+
+
+def _channel_filename(
+    project,
+    definition: ChannelDefinition,
+    atlas_name: str,
+    file_format: str,
+) -> str:
+    """Resolve one explicit filename without accepting path traversal."""
+    filename = str(
+        getattr(project, definition.filename_property, "") or ""
+    ).strip()
+    extension = FILE_FORMAT_EXTENSIONS[file_format]
+    if not filename:
+        return f"{atlas_name}_{definition.suffix}{extension}"
+    if filename in {".", ".."} or os.path.basename(filename) != filename:
+        raise ValueError(
+            f"{definition.label} Filename must be a file name, not a path."
+        )
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]', filename) or filename.endswith((" ", ".")):
+        raise ValueError(f"{definition.label} Filename contains invalid characters.")
+    stem, supplied_extension = os.path.splitext(filename)
+    if not stem:
+        raise ValueError(f"{definition.label} Filename needs a name before its extension.")
+    if stem.split(".", 1)[0].upper() in _WINDOWS_RESERVED_FILENAMES:
+        raise ValueError(f"{definition.label} Filename is reserved by Windows.")
+    if not supplied_extension:
+        return f"{filename}{extension}"
+    if supplied_extension.lower() != extension:
+        raise ValueError(
+            f"{definition.label} Filename must end in {extension} for {file_format}."
+        )
+    return filename
 
 
 def scoped_atlas_resource_name(
@@ -192,7 +262,19 @@ def build_atlas_image_plan(project) -> AtlasImagePlan:
             if orm_enabled and definition.channel in ORM_SOURCE_CHANNELS
             else ()
         )
-        filename = f"{atlas_name}_{definition.suffix}.png"
+        if standalone:
+            file_format = _channel_file_format(project, definition)
+            filename = _channel_filename(
+                project,
+                definition,
+                atlas_name,
+                file_format,
+            )
+        else:
+            # Disabled standalone settings are dormant and must not block
+            # unrelated enabled outputs or packed-map dependencies.
+            file_format = "PNG"
+            filename = f"{atlas_name}_{definition.suffix}.png"
         channels.append(
             ChannelMetadata(
                 channel=definition.channel,
@@ -202,6 +284,7 @@ def build_atlas_image_plan(project) -> AtlasImagePlan:
                 standalone_export=standalone,
                 is_data=definition.is_data,
                 default_fill=definition.default_fill,
+                file_format=file_format,
                 filename=filename,
                 save_path=_output_path(directory, filename),
                 packed_maps=packed_maps,
@@ -212,6 +295,7 @@ def build_atlas_image_plan(project) -> AtlasImagePlan:
                 ImageDestination(
                     output_id=definition.channel,
                     image_name=f"{atlas_name}_{definition.suffix}",
+                    file_format=file_format,
                     filename=filename,
                     save_path=_output_path(directory, filename),
                     width=atlas_size,
@@ -230,6 +314,7 @@ def build_atlas_image_plan(project) -> AtlasImagePlan:
             ImageDestination(
                 output_id="ORM",
                 image_name=f"{atlas_name}_ORM",
+                file_format="PNG",
                 filename=orm_filename,
                 save_path=_output_path(directory, orm_filename),
                 width=atlas_size,
@@ -241,6 +326,12 @@ def build_atlas_image_plan(project) -> AtlasImagePlan:
                 source_channels=ORM_SOURCE_CHANNELS,
             )
         )
+
+    normalized_filenames = tuple(
+        os.path.normcase(destination.filename) for destination in destinations
+    )
+    if len(set(normalized_filenames)) != len(normalized_filenames):
+        raise ValueError("Enabled Atlas outputs must use unique filenames.")
 
     return AtlasImagePlan(
         atlas_name=atlas_name,
@@ -306,6 +397,48 @@ def current_generated_destination_issue(
 def mark_destination_generated(image, generated: bool = True) -> None:
     """Mark pixel transfer completion without changing persistent project data."""
     _set_custom(image, GENERATED_IMAGE_KEY, bool(generated))
+    if generated:
+        _set_custom(image, SAVED_IMAGE_KEY, False)
+        _set_custom(image, SAVED_PATH_IMAGE_KEY, "")
+        _set_custom(image, SAVED_FORMAT_IMAGE_KEY, "")
+
+
+def mark_destination_saved(
+    image,
+    destination: ImageDestination,
+    filepath: str,
+) -> None:
+    """Record the exact path/settings written for unsaved-output detection."""
+    _set_custom(image, SAVED_IMAGE_KEY, True)
+    _set_custom(image, SAVED_PATH_IMAGE_KEY, os.path.normcase(os.path.abspath(filepath)))
+    _set_custom(image, SAVED_FORMAT_IMAGE_KEY, destination.file_format)
+
+
+def current_destination_unsaved_issue(
+    image,
+    plan: AtlasImagePlan,
+    destination: ImageDestination,
+    *,
+    filepath: str = "",
+    path_exists=os.path.exists,
+) -> str | None:
+    """Return why current generated pixels are not saved at their planned path."""
+    current_issue = current_generated_destination_issue(image, plan, destination)
+    if current_issue is not None:
+        return current_issue
+    if not bool(_get_custom(image, SAVED_IMAGE_KEY, False)):
+        return "has unsaved generated pixels"
+    expected_path = os.path.normcase(os.path.abspath(filepath)) if filepath else ""
+    saved_path = str(_get_custom(image, SAVED_PATH_IMAGE_KEY, "") or "")
+    if expected_path and saved_path != expected_path:
+        return "has not been saved to the current output path"
+    if _get_custom(image, SAVED_FORMAT_IMAGE_KEY, "") != destination.file_format:
+        return "has not been saved with the current channel format"
+    if expected_path and not path_exists(expected_path):
+        return "has no file at the current output path"
+    if bool(getattr(image, "is_dirty", False)):
+        return "contains unsaved image edits"
+    return None
 
 
 def _configure_image(image, plan: AtlasImagePlan, destination) -> None:
@@ -318,7 +451,7 @@ def _configure_image(image, plan: AtlasImagePlan, destination) -> None:
     image.generated_color = destination.default_fill
     image.filepath_raw = destination.save_path
     if hasattr(image, "file_format"):
-        image.file_format = "PNG"
+        image.file_format = destination.file_format
     settings = getattr(image, "colorspace_settings", None)
     if settings is not None:
         settings.is_data = destination.is_data
@@ -328,6 +461,7 @@ def _configure_image(image, plan: AtlasImagePlan, destination) -> None:
     _set_custom(image, LAYOUT_IMAGE_KEY, plan.layout_identity)
     _set_custom(image, STANDALONE_IMAGE_KEY, destination.standalone_export)
     _set_custom(image, PACKED_IMAGE_KEY, destination.packed)
+    _set_custom(image, FILE_FORMAT_IMAGE_KEY, destination.file_format)
     _set_custom(image, GENERATED_IMAGE_KEY, remains_generated)
 
 
@@ -339,6 +473,10 @@ _IMAGE_METADATA_KEYS = (
     STANDALONE_IMAGE_KEY,
     PACKED_IMAGE_KEY,
     GENERATED_IMAGE_KEY,
+    FILE_FORMAT_IMAGE_KEY,
+    SAVED_IMAGE_KEY,
+    SAVED_PATH_IMAGE_KEY,
+    SAVED_FORMAT_IMAGE_KEY,
 )
 _MISSING = object()
 

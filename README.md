@@ -1,13 +1,37 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.6.2 adds deliberately created, non-destructive Atlas output
-copies which use their accepted Atlas-scoped material and `AdaptiveAtlasUV`
-while leaving all source objects unchanged.
+atlases. Version 0.6.3 adds validated texture output directories, predictable
+or artist-specified filenames, per-channel lossless formats, unsaved-image
+status, and explicit overwrite handling while protecting source image paths.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. ORM pixel packing, rendered
-baking, joined output meshes, and expanded output/export management remain absent.
+baking, joined output meshes, secondary-channel transfer, and packed-map pixel
+generation remain absent.
+
+## 0.6.3 texture output management
+
+- Every standalone output can use its automatic Atlas-scoped filename or an
+  explicit filename, plus an independent PNG/TIFF setting. The selected format
+  appends its extension when omitted. Invalid conflicting extensions,
+  path syntax, reserved Windows names, and duplicate resolved filenames fail
+  before images or files are changed.
+- **Validate Texture Output** checks selected outputs, current generated-image
+  ownership/layout/dimensions, output paths, duplicate paths, source/unrelated
+  image collisions, existing files, unsaved status, and overwrite policy
+  without writing files.
+- Overwrite policy is explicit: Never refuses existing files, Confirm asks
+  before replacement, and Overwrite replaces output files without another
+  prompt. No policy permits overwriting a source or unrelated image path.
+- Managed generated images track whether their current pixels, output path, and
+  channel format were saved. Regeneration warns before replacing unsaved Atlas
+  pixels; Save actions update the status only after Blender reports success.
+- Project schema remains version 5 because the new output settings are additive
+  and safely defaulted; existing 0.6.2 layout, ownership, locks, UVs, materials,
+  output objects, and output-map selections require no migration.
+- `scripts/blender_acceptance_0_6_3.py` performs isolated real-Blender image/file
+  checks with `[PASS]` / `[FAIL]` output and prints the remaining manual UI checks.
 
 ## 0.6.2 non-destructive output objects
 
@@ -646,13 +670,14 @@ rules, and lock validity.
 - `core/uv.py`: Source UV inspection and non-mutating UV data access.
 - `core/uv_generation.py`: direct source-to-allocation mapping and transactional
   target UV-layer writes.
-- `core/images.py`: output metadata, packed-map dependency resolution, and
-  empty destination-image creation against the one master layout.
+- `core/images.py`: output metadata, filenames/formats, save-state metadata,
+  packed-map dependency resolution, and empty destination-image creation.
 - `core/baking.py`: shared direct-image transfer, resampling, exact-region
-  composition, missing-source preflight, and destination rollback for Base
-  Color, Roughness, Metallic, and tangent-space Normal.
-- `operators/images.py`: persistent output toggles, destination creation, and
-  selected supported-map generation.
+  composition, missing-source preflight, destination rollback, texture-output
+  validation, unsaved detection, and safe saving for Base Color, Roughness,
+  Metallic, and tangent-space Normal.
+- `operators/images.py`: persistent output settings, destination creation,
+  selected supported-map generation, validation, save, and overwrite dialogs.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
 - `editor/layout.py`: canonical immutable canvas geometry and hit-testing.
 - `editor/canvas.py`: pure selection synchronization, derived hierarchy labels,

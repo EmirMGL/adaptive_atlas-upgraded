@@ -31,6 +31,21 @@ PROJECT_FIELDS = (
     "output_emission",
     "output_alpha",
     "packed_orm",
+    "output_overwrite_policy",
+    "output_base_color_filename",
+    "output_base_color_format",
+    "output_roughness_filename",
+    "output_roughness_format",
+    "output_metallic_filename",
+    "output_metallic_format",
+    "output_normal_filename",
+    "output_normal_format",
+    "output_ao_filename",
+    "output_ao_format",
+    "output_emission_filename",
+    "output_emission_format",
+    "output_alpha_filename",
+    "output_alpha_format",
 )
 
 OBJECT_FIELDS = (
@@ -70,6 +85,21 @@ PROJECT_DEFAULTS = {
     "output_emission": False,
     "output_alpha": False,
     "packed_orm": False,
+    "output_overwrite_policy": "CONFIRM",
+    "output_base_color_filename": "",
+    "output_base_color_format": "PNG",
+    "output_roughness_filename": "",
+    "output_roughness_format": "PNG",
+    "output_metallic_filename": "",
+    "output_metallic_format": "PNG",
+    "output_normal_filename": "",
+    "output_normal_format": "PNG",
+    "output_ao_filename": "",
+    "output_ao_format": "PNG",
+    "output_emission_filename": "",
+    "output_emission_format": "PNG",
+    "output_alpha_filename": "",
+    "output_alpha_format": "PNG",
 }
 
 OBJECT_DEFAULTS = {
