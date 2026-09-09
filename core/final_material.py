@@ -15,6 +15,7 @@ from .images import (
     CHANNEL_DEFINITIONS,
     build_atlas_image_plan,
     current_generated_destination_issue,
+    scoped_atlas_resource_name,
 )
 from .uv_generation import ADAPTIVE_ATLAS_UV_NAME
 
@@ -64,6 +65,7 @@ class UnavailableMaterialChannel:
 @dataclass(frozen=True, slots=True)
 class FinalMaterialPlan:
     atlas_name: str
+    material_name: str
     layout_identity: str
     uv_map_name: str
     bindings: tuple[MaterialChannelBinding, ...]
@@ -97,6 +99,11 @@ def _set_custom(data, key: str, value) -> None:
         data[key] = value
     except (TypeError, AttributeError):
         setattr(data, key, value)
+
+
+def final_material_name(atlas_name: object) -> str:
+    """Return the deterministic generated-material name for one Atlas."""
+    return scoped_atlas_resource_name(FINAL_MATERIAL_NAME, atlas_name)
 
 
 def _socket(sockets, name: str):
@@ -156,6 +163,7 @@ def build_final_material_plan(project, images) -> FinalMaterialPlan:
 
     return FinalMaterialPlan(
         atlas_name=image_plan.atlas_name,
+        material_name=final_material_name(image_plan.atlas_name),
         layout_identity=image_plan.layout_identity,
         uv_map_name=ADAPTIVE_ATLAS_UV_NAME,
         bindings=tuple(bindings),
@@ -263,14 +271,14 @@ def _remove_material(materials, material) -> None:
         materials.remove(material)
 
 
-def _commit_replacement(materials, existing, staged) -> None:
+def _commit_replacement(materials, existing, staged, material_name: str) -> None:
     """Atomically make a built staging material the named managed material."""
     original_name = str(existing.name)
     staged_name = str(staged.name)
     remapped = False
     try:
-        existing.name = f"{FINAL_MATERIAL_NAME}__Previous"
-        staged.name = FINAL_MATERIAL_NAME
+        existing.name = f"{material_name}__Previous"
+        staged.name = material_name
         remap = getattr(existing, "user_remap", None)
         if not callable(remap):
             raise FinalMaterialError("Blender material user remapping is unavailable.")
@@ -294,36 +302,44 @@ def _commit_replacement(materials, existing, staged) -> None:
 
 
 def create_final_atlas_material(project, images, materials) -> FinalMaterialResult:
-    """Create or safely replace ``MAT_AdaptiveAtlas`` from current outputs."""
+    """Create or safely replace this Atlas's scoped generated material."""
     try:
         plan = build_final_material_plan(project, images)
     except Exception as error:
         return FinalMaterialResult(False, f"Could not plan the final Atlas material: {error}")
 
-    existing = materials.get(FINAL_MATERIAL_NAME)
+    existing = materials.get(plan.material_name)
+    if existing is None:
+        legacy = materials.get(FINAL_MATERIAL_NAME)
+        if (
+            legacy is not None
+            and bool(_get_custom(legacy, MANAGED_MATERIAL_KEY, False))
+            and _get_custom(legacy, PROJECT_MATERIAL_KEY, "") == plan.atlas_name
+        ):
+            existing = legacy
     if existing is not None:
         if not bool(_get_custom(existing, MANAGED_MATERIAL_KEY, False)):
             return FinalMaterialResult(
                 False,
-                f"Material name is already in use: {FINAL_MATERIAL_NAME}",
+                f"Material name is already in use: {plan.material_name}",
             )
         if _get_custom(existing, PROJECT_MATERIAL_KEY, "") != plan.atlas_name:
             return FinalMaterialResult(
                 False,
-                f"{FINAL_MATERIAL_NAME} belongs to another Adaptive Atlas project.",
+                f"{plan.material_name} belongs to another Adaptive Atlas project.",
             )
 
     material = None
     try:
         build_name = (
-            FINAL_MATERIAL_NAME
+            plan.material_name
             if existing is None
-            else f"{FINAL_MATERIAL_NAME}__Building"
+            else f"{plan.material_name}__Building"
         )
         material = materials.new(build_name)
         _configure_material(material, plan)
         if existing is not None:
-            _commit_replacement(materials, existing, material)
+            _commit_replacement(materials, existing, material, plan.material_name)
     except Exception as error:
         if material is not None and material is not existing:
             try:
@@ -349,7 +365,7 @@ def create_final_atlas_material(project, images, materials) -> FinalMaterialResu
         ) + "."
     return FinalMaterialResult(
         True,
-        f"{FINAL_MATERIAL_NAME} ready ({channel_text}).{unavailable_text}",
+        f"{plan.material_name} ready ({channel_text}).{unavailable_text}",
         material,
         created=existing is None,
         reused=existing is not None,

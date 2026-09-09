@@ -1,18 +1,43 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.6.1 validates the complete Base Color, Roughness, Metallic,
-and Normal checkpoint and creates the shared `MAT_AdaptiveAtlas` Principled
-material from any enabled, generated subset of those maps.
+atlases. Version 0.6.2 adds deliberately created, non-destructive Atlas output
+copies which use their accepted Atlas-scoped material and `AdaptiveAtlasUV`
+while leaving all source objects unchanged.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. ORM pixel packing, rendered
-baking, and optimized mesh output remain absent.
+baking, joined output meshes, and expanded output/export management remain absent.
+
+## 0.6.2 non-destructive output objects
+
+- **Create Output Objects** always opens a confirmation dialog before creating
+  anything. If the current Atlas already has outputs, the dialog explicitly
+  confirms replacement; Cancel leaves the existing set untouched.
+- Allocated participating mesh objects are copied into one dedicated,
+  Atlas-scoped `Adaptive Atlas Output - <AtlasName>` collection. The collection
+  starts hidden with the normal Outliner eye control and hidden from render
+  with the normal camera control. It is never excluded or globally disabled,
+  so both states remain directly user-toggleable.
+- Every output has an independent object and mesh data-block, keeps the exact
+  existing `AdaptiveAtlasUV`, and uses only the current accepted
+  `MAT_AdaptiveAtlas_<AtlasName>`. Copied object-level material overrides are
+  normalized to that data-linked Atlas material; source slots are unchanged.
+  Outputs remain separate and are not joined.
+- Creation is staged before scene linking or replacement. Invalid/stale final
+  material, missing Atlas UVs, empty scope, collection-name conflicts, and
+  build failures stop safely without changing source data or leaving a partial
+  linked output set.
+- Project schema remains version 5; generated output metadata is derived and
+  requires no project-data migration from 0.6.1.
+- `scripts/blender_acceptance_0_6_2.py` prints focused automated `[PASS]` /
+  `[FAIL]` checks and a distinct short manual Blender UI checklist.
 
 ## 0.6.1 final atlas material
 
-- **Create Final Atlas Material** creates or safely updates
-  `MAT_AdaptiveAtlas` without modifying source objects or source materials.
+- **Create Final Atlas Material** creates or safely updates the current
+  Atlas-scoped `MAT_AdaptiveAtlas_<AtlasName>` without modifying source objects,
+  source materials, or another Atlas's generated material.
 - One explicit `AdaptiveAtlasUV` UV Map node drives every connected Atlas Image
   Texture. Base Color, Roughness, and Metallic connect to their matching
   Principled inputs; Normal uses a tangent-space OpenGL Normal Map node with
@@ -654,6 +679,6 @@ rules, and lock validity.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
 - Material analysis is intentionally limited to compatible Principled Image
-  Texture paths. Version 0.5.3 transfers Base Color, Roughness, Metallic, and
-  tangent-space Normal only; secondary channel transfer, final atlas-material
-  creation, and packed pixel generation remain later milestones.
+  Texture paths. Core transfer supports Base Color, Roughness, Metallic, and
+  tangent-space Normal only; secondary channel transfer and packed pixel
+  generation remain later milestones.

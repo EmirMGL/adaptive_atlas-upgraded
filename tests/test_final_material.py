@@ -12,6 +12,7 @@ from adaptive_atlas.core.final_material import (
     UV_MATERIAL_KEY,
     build_final_material_plan,
     create_final_atlas_material,
+    final_material_name,
 )
 from adaptive_atlas.core.images import (
     create_destination_images,
@@ -244,7 +245,7 @@ class FinalAtlasMaterialTests(unittest.TestCase):
             result.connected_channels,
         )
         material = result.material
-        self.assertEqual(FINAL_MATERIAL_NAME, material.name)
+        self.assertEqual(final_material_name(project.atlas_name), material.name)
         self.assertTrue(material[MANAGED_MATERIAL_KEY])
         self.assertEqual("FinalAtlas", material[PROJECT_MATERIAL_KEY])
         self.assertEqual(image_plan.layout_identity, material[LAYOUT_MATERIAL_KEY])
@@ -337,12 +338,13 @@ class FinalAtlasMaterialTests(unittest.TestCase):
         project = _project()
         images, _plan = _generated_images(project, "BASE_COLOR")
         materials = _FakeMaterials()
-        foreign = materials.new(FINAL_MATERIAL_NAME)
+        target_name = final_material_name(project.atlas_name)
+        foreign = materials.new(target_name)
 
         collision = create_final_atlas_material(project, images, materials)
 
         self.assertFalse(collision.success)
-        self.assertIs(foreign, materials.get(FINAL_MATERIAL_NAME))
+        self.assertIs(foreign, materials.get(target_name))
         self.assertFalse(foreign.use_nodes)
 
         materials.remove(foreign)
@@ -350,7 +352,71 @@ class FinalAtlasMaterialTests(unittest.TestCase):
         wrong_data = create_final_atlas_material(project, images, materials)
         self.assertFalse(wrong_data.success)
         self.assertIn("color data", wrong_data.message)
+        self.assertIsNone(materials.get(target_name))
+
+    def test_two_atlases_create_and_rebuild_only_their_own_materials(self):
+        environment = _project(atlas_name="Environment")
+        characters = _project(atlas_name="Characters")
+        environment_images, _plan = _generated_images(environment, "BASE_COLOR")
+        character_images, _plan = _generated_images(characters, "NORMAL")
+        materials = _FakeMaterials()
+
+        environment_result = create_final_atlas_material(
+            environment, environment_images, materials
+        )
+        characters_result = create_final_atlas_material(
+            characters, character_images, materials
+        )
+
+        self.assertTrue(environment_result.success, environment_result.message)
+        self.assertTrue(characters_result.success, characters_result.message)
+        self.assertEqual("MAT_AdaptiveAtlas_Environment", environment_result.material.name)
+        self.assertEqual("MAT_AdaptiveAtlas_Characters", characters_result.material.name)
+        self.assertIsNot(environment_result.material, characters_result.material)
+
+        character_material = characters_result.material
+        environment.output_base_color = False
+        rebuilt = create_final_atlas_material(
+            environment, environment_images, materials
+        )
+        self.assertTrue(rebuilt.success, rebuilt.message)
+        self.assertIs(character_material, materials.get("MAT_AdaptiveAtlas_Characters"))
+        self.assertIsNone(character_material.remapped_to)
+        self.assertEqual("Characters", character_material[PROJECT_MATERIAL_KEY])
+
+    def test_foreign_legacy_material_does_not_block_scoped_material(self):
+        project = _project(atlas_name="Characters")
+        images, _plan = _generated_images(project, "BASE_COLOR")
+        materials = _FakeMaterials()
+        legacy = materials.new(FINAL_MATERIAL_NAME)
+        legacy[MANAGED_MATERIAL_KEY] = True
+        legacy[PROJECT_MATERIAL_KEY] = "Environment"
+
+        result = create_final_atlas_material(project, images, materials)
+
+        self.assertTrue(result.success, result.message)
+        self.assertIs(legacy, materials.get(FINAL_MATERIAL_NAME))
+        self.assertEqual("MAT_AdaptiveAtlas_Characters", result.material.name)
+        self.assertIsNone(legacy.remapped_to)
+
+    def test_current_project_legacy_material_migrates_to_scoped_name(self):
+        project = _project(atlas_name="Environment")
+        images, _plan = _generated_images(project, "BASE_COLOR")
+        materials = _FakeMaterials()
+        legacy = materials.new(FINAL_MATERIAL_NAME)
+        legacy[MANAGED_MATERIAL_KEY] = True
+        legacy[PROJECT_MATERIAL_KEY] = "Environment"
+
+        result = create_final_atlas_material(project, images, materials)
+
+        self.assertTrue(result.success, result.message)
+        self.assertTrue(result.reused)
+        self.assertIs(legacy.remapped_to, result.material)
         self.assertIsNone(materials.get(FINAL_MATERIAL_NAME))
+        self.assertIs(
+            result.material,
+            materials.get("MAT_AdaptiveAtlas_Environment"),
+        )
 
 
 if __name__ == "__main__":

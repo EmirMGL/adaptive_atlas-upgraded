@@ -102,6 +102,16 @@ def _draw_output_configuration(layout, project) -> None:
         text="Create Final Atlas Material",
         icon="MATERIAL",
     )
+    output_row = box.row()
+    output_row.enabled = bool(
+        project.initialized
+        and project.region_state_json
+    )
+    output_row.operator(
+        "adaptive_atlas.create_output_objects",
+        text="Create Output Objects",
+        icon="DUPLICATE",
+    )
     save_row = box.row()
     save_row.enabled = bool(
         project.initialized

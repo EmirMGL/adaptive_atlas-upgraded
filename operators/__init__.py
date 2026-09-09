@@ -30,6 +30,7 @@ from .canvas import (
     shutdown_all_canvases,
 )
 from .images import IMAGE_OPERATOR_CLASSES
+from .output import OUTPUT_OPERATOR_CLASSES
 from .uv import UV_OPERATOR_CLASSES
 from ..properties import PROJECT_DATA_SCHEMA_VERSION, migrate_project_schema
 
@@ -304,6 +305,7 @@ _CLASSES = (
     *CANVAS_OPERATOR_CLASSES,
     *UV_OPERATOR_CLASSES,
     *IMAGE_OPERATOR_CLASSES,
+    *OUTPUT_OPERATOR_CLASSES,
 )
 
 _LEGACY_INSPECTOR_CLASS_NAMES = (

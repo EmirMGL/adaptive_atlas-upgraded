@@ -131,6 +131,31 @@ def safe_atlas_name(value: object) -> str:
     return name or "AdaptiveAtlas"
 
 
+def scoped_atlas_resource_name(
+    prefix: str,
+    atlas_name: object,
+    *,
+    separator: str = "_",
+    maximum_length: int = 63,
+) -> str:
+    """Return a deterministic Blender ID name visibly scoped to one Atlas.
+
+    Blender ID names are bounded. Long Atlas names retain a readable prefix
+    and receive a stable digest so truncation cannot silently merge resources.
+    """
+    clean_name = safe_atlas_name(atlas_name)
+    candidate = f"{prefix}{separator}{clean_name}"
+    if len(candidate) <= maximum_length:
+        return candidate
+    digest = hashlib.sha256(clean_name.encode("utf-8")).hexdigest()[:10]
+    readable_length = maximum_length - len(prefix) - len(separator) - len(digest) - 1
+    if readable_length < 1:
+        raise ValueError("Generated Atlas resource prefix is too long.")
+    return (
+        f"{prefix}{separator}{clean_name[:readable_length]}_{digest}"
+    )
+
+
 def _output_path(directory: object, filename: str) -> str:
     directory = str(directory or "").strip()
     if directory.startswith("//"):
