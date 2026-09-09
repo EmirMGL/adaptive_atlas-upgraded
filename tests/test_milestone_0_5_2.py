@@ -1,4 +1,4 @@
-"""Milestone-boundary regressions for Adaptive Atlas 0.5.2 Metallic."""
+"""Metallic milestone regressions retained through Adaptive Atlas 0.5.3."""
 
 import ast
 from pathlib import Path
@@ -14,7 +14,7 @@ class MetallicMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.5.2", manifest["version"])
+        self.assertEqual("0.5.3", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -34,14 +34,14 @@ class MetallicMilestoneTests(unittest.TestCase):
         source = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         self.assertIn(
-            "Base Color, Roughness, and Metallic share this one transfer backend",
+            "Base Color, Roughness, Metallic, and tangent-space Normal",
             ast.get_docstring(tree),
         )
         self.assertIn('"METALLIC": TransferChannelDefinition', source)
         self.assertIn("inspect_metallic_transfer", source)
         self.assertIn("build_metallic_transfer_plans", source)
         self.assertIn("generate_metallic_atlas", source)
-        self.assertNotIn('"NORMAL": TransferChannelDefinition', source)
+        self.assertIn('"NORMAL": TransferChannelDefinition', source)
         self.assertNotIn('"AO": TransferChannelDefinition', source)
         self.assertNotIn("bpy.ops.object.bake", source)
 
@@ -49,7 +49,7 @@ class MetallicMilestoneTests(unittest.TestCase):
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn('(\"METALLIC\", \"output_metallic\")', operators)
-        self.assertIn("Base Color, Roughness, and Metallic", operators)
+        self.assertIn("Base Color, Roughness, Metallic, and tangent-space Normal", operators)
         self.assertIn("project.output_metallic", ui)
         self.assertIn("row.split(factor=0.85", ui)
         self.assertIn("split(factor=1.0 / 3.0", ui)

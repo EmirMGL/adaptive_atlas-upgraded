@@ -50,7 +50,7 @@ def _draw_output_configuration(layout, project) -> None:
     box = layout.box()
     box.label(text="OUTPUT MAPS", icon="IMAGE_DATA")
     column = box.column(align=True)
-    for definition in CHANNEL_DEFINITIONS:
+    for index, definition in enumerate(CHANNEL_DEFINITIONS):
         active = bool(getattr(project, definition.property_name))
         row = column.row(align=True)
         channel_and_actions = row.split(factor=0.85, align=True)
@@ -73,6 +73,8 @@ def _draw_output_configuration(layout, project) -> None:
             icon="FILE_TICK",
         )
         save.output_id = definition.channel
+        if index + 1 < len(CHANNEL_DEFINITIONS):
+            column.separator(factor=0.12)
 
     generate_row = box.row()
     generate_row.enabled = bool(
@@ -82,6 +84,7 @@ def _draw_output_configuration(layout, project) -> None:
             project.output_base_color
             or project.output_roughness
             or project.output_metallic
+            or project.output_normal
         )
     )
     generate_row.operator(

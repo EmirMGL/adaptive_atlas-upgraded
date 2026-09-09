@@ -1,19 +1,21 @@
-"""Deterministic image transfer for Adaptive Atlas 0.5.2.
+"""Deterministic image transfer for Adaptive Atlas 0.5.3.
 
 This module transfers compatible Image Texture pixels directly; it never calls
 Blender's render/bake operators and therefore cannot include scene lighting or
 rendered shading. The complete source image maps to the complete canonical
 owned region, matching the already-generated ``AdaptiveAtlasUV`` transform.
 Base Color image transfer remains compatible with the accepted checkpoint.
-Base Color, Roughness, and Metallic share this one transfer backend; later
-channels remain deliberately unsupported here.
+Base Color, Roughness, Metallic, and tangent-space Normal share this one
+transfer backend; later channels remain deliberately unsupported here. Normal
+pixels are decoded, convention-normalized, resampled, and renormalized as
+vectors instead of being treated as ordinary RGB artwork.
 """
 
 from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
-from math import floor, isclose
+from math import floor, isclose, isfinite, sqrt
 import os
 from typing import Iterable, Sequence
 
@@ -54,6 +56,10 @@ class MetallicTransferError(TextureTransferError):
     """A clean, artist-facing Metallic transfer failure."""
 
 
+class NormalTransferError(TextureTransferError):
+    """A clean, artist-facing tangent-space Normal transfer failure."""
+
+
 @dataclass(frozen=True, slots=True)
 class TransferChannelDefinition:
     channel: str
@@ -70,6 +76,9 @@ TRANSFER_CHANNELS = {
     ),
     "METALLIC": TransferChannelDefinition(
         "METALLIC", "Metallic", MetallicTransferError,
+    ),
+    "NORMAL": TransferChannelDefinition(
+        "NORMAL", "Normal", NormalTransferError,
     ),
 }
 
@@ -88,6 +97,8 @@ class TextureTransferPlan:
     channel: str = "BASE_COLOR"
     channel_label: str = "Base Color"
     source_output: str = "Color"
+    normal_convention: str | None = None
+    normal_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +183,11 @@ PreparedMetallicRegion = PreparedTextureRegion
 MissingMetallicSource = MissingTextureSource
 MetallicTransferPreflight = TextureTransferPreflight
 MetallicGenerationResult = AtlasTextureGenerationResult
+NormalTransferPlan = TextureTransferPlan
+PreparedNormalRegion = PreparedTextureRegion
+MissingNormalSource = MissingTextureSource
+NormalTransferPreflight = TextureTransferPreflight
+NormalGenerationResult = AtlasTextureGenerationResult
 BaseColorSaveResult = GeneratedMapSaveResult
 
 
@@ -302,6 +318,70 @@ def resample_rgba_bilinear(
     return result
 
 
+def resample_tangent_normal_rgba(
+    source_pixels: Sequence[float],
+    source_width: int,
+    source_height: int,
+    target_width: int,
+    target_height: int,
+    *,
+    source_convention: str = "OPENGL",
+) -> array:
+    """Resample encoded tangent normals and return canonical OpenGL vectors.
+
+    Normal RGB is first interpreted as signed XYZ data. DirectX green is
+    converted to Blender's OpenGL convention, bilinear filtering covers the
+    complete source image, and every resulting vector is normalized before it
+    is encoded back into non-color RGB. Alpha is always opaque. A perfectly
+    cancelling filtered vector resolves to the neutral tangent normal rather
+    than producing an undefined direction.
+    """
+    convention = str(source_convention or "OPENGL").upper()
+    if convention not in {"OPENGL", "DIRECTX"}:
+        raise NormalTransferError(
+            f"Normal convention '{source_convention}' is unsupported."
+        )
+
+    converted = array("f", source_pixels)
+    expected = int(source_width) * int(source_height) * 4
+    if len(converted) != expected:
+        raise NormalTransferError(
+            f"Source pixel buffer has {len(converted)} values; expected {expected}."
+        )
+    for index in range(0, len(converted), 4):
+        for component in range(3):
+            value = float(converted[index + component])
+            if not isfinite(value) or value < 0.0 or value > 1.0:
+                raise NormalTransferError(
+                    "Tangent-space Normal RGB values must be finite data in the 0-1 range."
+                )
+        if convention == "DIRECTX":
+            converted[index + 1] = 1.0 - converted[index + 1]
+
+    filtered = resample_rgba_bilinear(
+        converted,
+        source_width,
+        source_height,
+        target_width,
+        target_height,
+        force_opaque=True,
+    )
+    for index in range(0, len(filtered), 4):
+        x = filtered[index] * 2.0 - 1.0
+        y = filtered[index + 1] * 2.0 - 1.0
+        z = filtered[index + 2] * 2.0 - 1.0
+        length = sqrt(x * x + y * y + z * z)
+        if length <= 1.0e-12:
+            x, y, z = 0.0, 0.0, 1.0
+        else:
+            x, y, z = x / length, y / length, z / length
+        filtered[index] = max(0.0, min(1.0, x * 0.5 + 0.5))
+        filtered[index + 1] = max(0.0, min(1.0, y * 0.5 + 0.5))
+        filtered[index + 2] = max(0.0, min(1.0, z * 0.5 + 0.5))
+        filtered[index + 3] = 1.0
+    return filtered
+
+
 def _transfer_channel(channel: str) -> TransferChannelDefinition:
     try:
         return TRANSFER_CHANNELS[str(channel)]
@@ -385,6 +465,16 @@ def _channel_source_for_object(obj, definition: TransferChannelDefinition):
             f"Object '{name}' uses inconsistent {definition.label} Image Texture "
             "outputs across its material slots."
         )
+    if definition.channel == "NORMAL":
+        conventions = {
+            str(record.normal_convention or "OPENGL").upper()
+            for record in records
+        }
+        if len(conventions) != 1:
+            raise error_type(
+                f"Object '{name}' uses inconsistent Normal Map conventions across "
+                "its material slots."
+            )
     record = records[0]
     source_type = str(record.image_source or "").upper()
     if source_type not in SUPPORTED_SOURCE_TYPES:
@@ -439,6 +529,12 @@ def format_missing_roughness_sources(
 
 def format_missing_metallic_sources(
     issues: Iterable[MissingMetallicSource],
+) -> str:
+    return format_missing_texture_sources(issues)
+
+
+def format_missing_normal_sources(
+    issues: Iterable[MissingNormalSource],
 ) -> str:
     return format_missing_texture_sources(issues)
 
@@ -522,6 +618,16 @@ def inspect_texture_transfer(
             channel=definition.channel,
             channel_label=definition.label,
             source_output=str(record.source_output or "Color"),
+            normal_convention=(
+                str(record.normal_convention or "OPENGL").upper()
+                if definition.channel == "NORMAL"
+                else None
+            ),
+            normal_path=(
+                str(record.normal_path or "") or None
+                if definition.channel == "NORMAL"
+                else None
+            ),
         ))
 
     if not allocations:
@@ -583,6 +689,13 @@ def inspect_metallic_transfer(
     return inspect_texture_transfer(project, objects, "METALLIC")
 
 
+def inspect_normal_transfer(
+    project,
+    objects: Iterable[object],
+) -> NormalTransferPreflight:
+    return inspect_texture_transfer(project, objects, "NORMAL")
+
+
 def inspect_selected_texture_transfers(
     project,
     objects: Iterable[object],
@@ -631,10 +744,26 @@ def build_metallic_transfer_plans(
     return build_texture_transfer_plans(project, objects, "METALLIC")
 
 
+def build_normal_transfer_plans(
+    project,
+    objects: Iterable[object],
+) -> tuple[NormalTransferPlan, ...]:
+    return build_texture_transfer_plans(project, objects, "NORMAL")
+
+
 def _prepared_channel_pixels(
     plan: TextureTransferPlan,
     source: Sequence[float],
 ) -> array:
+    if plan.channel == "NORMAL":
+        return resample_tangent_normal_rgba(
+            source,
+            plan.source_width,
+            plan.source_height,
+            plan.region_size,
+            plan.region_size,
+            source_convention=plan.normal_convention or "OPENGL",
+        )
     pixels = resample_rgba_bilinear(
         source,
         plan.source_width,
@@ -686,6 +815,12 @@ def prepare_roughness_regions(
 def prepare_metallic_regions(
     plans: Iterable[MetallicTransferPlan],
 ) -> tuple[PreparedMetallicRegion, ...]:
+    return prepare_texture_regions(plans)
+
+
+def prepare_normal_regions(
+    plans: Iterable[NormalTransferPlan],
+) -> tuple[PreparedNormalRegion, ...]:
     return prepare_texture_regions(plans)
 
 
@@ -797,6 +932,20 @@ def compose_metallic_atlas(
     )
 
 
+def compose_normal_atlas(
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedNormalRegion],
+) -> array:
+    return compose_texture_atlas(
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="NORMAL",
+    )
+
+
 def apply_texture_atlas(
     destination_image,
     *,
@@ -893,6 +1042,22 @@ def apply_metallic_atlas(
     )
 
 
+def apply_normal_atlas(
+    destination_image,
+    *,
+    atlas_size: int,
+    default_fill: Sequence[float],
+    prepared_regions: Iterable[PreparedNormalRegion],
+) -> None:
+    return apply_texture_atlas(
+        destination_image,
+        atlas_size=atlas_size,
+        default_fill=default_fill,
+        prepared_regions=prepared_regions,
+        channel="NORMAL",
+    )
+
+
 def _enabled_transfer_destinations(image_plan, channels: Iterable[str]):
     requested = tuple(dict.fromkeys(str(channel) for channel in channels))
     for channel in requested:
@@ -911,7 +1076,7 @@ def generate_atlas_textures(
     objects,
     images,
     *,
-    channels: Iterable[str] = ("BASE_COLOR", "ROUGHNESS", "METALLIC"),
+    channels: Iterable[str] = ("BASE_COLOR", "ROUGHNESS", "METALLIC", "NORMAL"),
     allow_missing_sources: bool = False,
 ) -> AtlasTextureGenerationResult:
     """Generate enabled supported channels as one rollback-safe transaction."""
@@ -927,7 +1092,7 @@ def generate_atlas_textures(
     if not destinations:
         return AtlasTextureGenerationResult(
             False,
-            "Enable the Base Color, Roughness, and/or Metallic Output Map before generating Atlas textures.",
+            "Enable the Base Color, Roughness, Metallic, and/or Normal Output Map before generating Atlas textures.",
         )
 
     destination_channels = tuple(item.output_id for item in destinations)
@@ -1134,6 +1299,22 @@ def generate_metallic_atlas(
         objects,
         images,
         channels=("METALLIC",),
+        allow_missing_sources=allow_missing_sources,
+    )
+
+
+def generate_normal_atlas(
+    project,
+    objects,
+    images,
+    *,
+    allow_missing_sources: bool = False,
+) -> NormalGenerationResult:
+    return generate_atlas_textures(
+        project,
+        objects,
+        images,
+        channels=("NORMAL",),
         allow_missing_sources=allow_missing_sources,
     )
 

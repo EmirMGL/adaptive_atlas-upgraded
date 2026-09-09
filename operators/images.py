@@ -39,6 +39,7 @@ def _enabled_transfer_channels(project) -> tuple[str, ...]:
             ("BASE_COLOR", "output_base_color"),
             ("ROUGHNESS", "output_roughness"),
             ("METALLIC", "output_metallic"),
+            ("NORMAL", "output_normal"),
         )
         if bool(getattr(project, property_name, False))
     )
@@ -128,7 +129,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
     bl_idname = "adaptive_atlas.generate_atlas_textures"
     bl_label = "Generate Atlas Textures"
     bl_description = (
-        "Transfer compatible Base Color, Roughness, and Metallic Image Textures into "
+        "Transfer compatible Base Color, Roughness, Metallic, and tangent-space Normal Image Textures into "
         "their exact owned Atlas regions"
     )
     bl_options = {"REGISTER"}
@@ -179,7 +180,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if not channels:
             self.report(
                 {"ERROR"},
-                "Enable the Base Color, Roughness, and/or Metallic Output Map before generating Atlas textures.",
+                "Enable the Base Color, Roughness, Metallic, and/or Normal Output Map before generating Atlas textures.",
             )
             return {"CANCELLED"}
         try:
@@ -231,7 +232,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if not channels:
             self.report(
                 {"ERROR"},
-                "Enable the Base Color, Roughness, and/or Metallic Output Map before generating Atlas textures.",
+                "Enable the Base Color, Roughness, Metallic, and/or Normal Output Map before generating Atlas textures.",
             )
             return {"CANCELLED"}
         try:

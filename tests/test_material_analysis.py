@@ -5,6 +5,7 @@ import unittest
 
 from adaptive_atlas.core.materials import (
     MATERIAL_CHANNELS,
+    NORMAL_SOURCE_PRIORITY,
     analyze_object_materials,
     analyze_participating_materials,
 )
@@ -77,6 +78,37 @@ def _image_node(name, image):
     )
 
 
+def _normal_map_node(name="Normal Map"):
+    return _node(
+        "NORMAL_MAP",
+        name,
+        inputs=(_socket("Strength"), _socket("Color")),
+        outputs=(_socket("Normal"),),
+        space="TANGENT",
+        convention="OPENGL",
+        uv_map="UVMap",
+    )
+
+
+def _bump_node(name="Bump"):
+    return _node(
+        "BUMP",
+        name,
+        inputs=tuple(_socket(socket_name) for socket_name in (
+            "Strength", "Distance", "Height", "Normal",
+        )),
+        outputs=(_socket("Normal"),),
+        invert=False,
+    )
+
+
+def _disconnect_input(node, input_name):
+    target = node.inputs.get(input_name)
+    for link in tuple(target.links):
+        link.from_socket.links.remove(link)
+    target.links.clear()
+
+
 def _principled_graph():
     principled = _node(
         "BSDF_PRINCIPLED",
@@ -121,15 +153,7 @@ def _complete_material(name="Supported"):
         output_name = "Alpha" if channel == "ALPHA" else "Color"
         _connect(image_node, output_name, principled, socket_name)
     image_node = _image_node("NORMAL", images["NORMAL"])
-    normal_map = _node(
-        "NORMAL_MAP",
-        "Normal Map",
-        inputs=(_socket("Strength"), _socket("Color")),
-        outputs=(_socket("Normal"),),
-        space="TANGENT",
-        convention="OPENGL",
-        uv_map="UVMap",
-    )
+    normal_map = _normal_map_node()
     nodes.extend((image_node, normal_map))
     _connect(image_node, "Color", normal_map, "Color")
     _connect(normal_map, "Normal", principled, "Normal")
@@ -156,6 +180,17 @@ def _object(material, *, name="Object", source_uv="UVMap", enabled=True, layers=
 
 
 class MaterialAnalysisTests(unittest.TestCase):
+    def test_normal_source_priority_is_explicit(self):
+        self.assertEqual(
+            (
+                "NORMAL_MAP",
+                "DIRECT_IMAGE",
+                "DIRECT_IMAGE_VIA_BUMP",
+                "NORMAL_MAP_VIA_BUMP",
+            ),
+            NORMAL_SOURCE_PRIORITY,
+        )
+
     def test_all_intended_channels_are_discovered_independently(self):
         material = _complete_material()
         obj = _object(material)
@@ -178,7 +213,160 @@ class MaterialAnalysisTests(unittest.TestCase):
         normal = report.records_for_channel("NORMAL")[0]
         self.assertEqual("TANGENT", normal.normal_space)
         self.assertEqual("OPENGL", normal.normal_convention)
+        self.assertEqual("NORMAL_MAP", normal.normal_path)
         self.assertEqual("TANGENT_NORMAL_DATA", normal.data_interpretation)
+
+    def test_direct_image_to_principled_normal_is_supported_second_priority(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        direct = _image_node("Direct Normal", _image("DirectNormal", data=True))
+        material.node_tree.nodes.append(direct)
+        _connect(direct, "Color", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("DIRECT_IMAGE", record.normal_path)
+        self.assertEqual("DirectNormal", record.image_name)
+        self.assertIsNone(record.normal_space)
+        self.assertIsNone(record.normal_convention)
+
+    def test_image_to_pass_through_bump_normal_is_supported_third_priority(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        image_node = _image_node("Bump Normal Image", _image("BumpNormal", data=True))
+        bump = _bump_node()
+        material.node_tree.nodes.extend((image_node, bump))
+        _connect(image_node, "Color", bump, "Normal")
+        _connect(bump, "Normal", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("DIRECT_IMAGE_VIA_BUMP", record.normal_path)
+        self.assertEqual("BumpNormal", record.image_name)
+
+    def test_image_normal_map_pass_through_bump_is_supported_fourth_priority(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        image_node = _image_node("Combined Normal Image", _image("CombinedNormal", data=True))
+        normal_map = _normal_map_node("Combined Normal Map")
+        bump = _bump_node()
+        material.node_tree.nodes.extend((image_node, normal_map, bump))
+        _connect(image_node, "Color", normal_map, "Color")
+        _connect(normal_map, "Normal", bump, "Normal")
+        _connect(bump, "Normal", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("NORMAL_MAP_VIA_BUMP", record.normal_path)
+        self.assertEqual("CombinedNormal", record.image_name)
+        self.assertEqual("TANGENT", record.normal_space)
+        self.assertIn("Combined Normal Map.Normal -> Bump.Normal", record.connection_path)
+
+    def test_connected_path_wins_over_unrelated_normal_nodes(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        direct = _image_node("Chosen Direct", _image("ChosenDirect", data=True))
+        unrelated_image = _image_node("Unrelated", _image("Unrelated", data=True))
+        unrelated_map = _normal_map_node("Unrelated Normal Map")
+        unrelated_bump = _bump_node("Unrelated Bump")
+        material.node_tree.nodes.extend((
+            direct, unrelated_image, unrelated_map, unrelated_bump,
+        ))
+        _connect(unrelated_image, "Color", unrelated_map, "Color")
+        _connect(unrelated_map, "Normal", unrelated_bump, "Normal")
+        _connect(direct, "Color", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("DIRECT_IMAGE", record.normal_path)
+        self.assertEqual("ChosenDirect", record.image_name)
+
+    def test_bump_height_processing_is_rejected_without_selecting_height_image(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        height_image = _image_node("Height Image", _image("Height", data=True))
+        bump = _bump_node()
+        material.node_tree.nodes.extend((height_image, bump))
+        _connect(height_image, "Color", bump, "Height")
+        _connect(bump, "Normal", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertFalse(record.supported)
+        self.assertEqual("BUMP_HEIGHT_PROCESSING_UNSUPPORTED", record.status)
+        self.assertIsNone(record.image)
+
+    def test_combined_bump_height_and_normal_processing_is_rejected(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        normal_image = _image_node("Normal Image", _image("NormalForBump", data=True))
+        normal_map = _normal_map_node("Upstream Normal Map")
+        height_image = _image_node("Height Image", _image("HeightForBump", data=True))
+        bump = _bump_node()
+        material.node_tree.nodes.extend((normal_image, normal_map, height_image, bump))
+        _connect(normal_image, "Color", normal_map, "Color")
+        _connect(normal_map, "Normal", bump, "Normal")
+        _connect(height_image, "Color", bump, "Height")
+        _connect(bump, "Normal", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertFalse(record.supported)
+        self.assertEqual("BUMP_HEIGHT_PROCESSING_UNSUPPORTED", record.status)
+        self.assertIsNone(record.image)
+
+    def test_ambiguous_bump_inputs_are_rejected(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        first = _image_node("First Normal", _image("FirstNormal", data=True))
+        second = _image_node("Second Normal", _image("SecondNormal", data=True))
+        bump = _bump_node()
+        material.node_tree.nodes.extend((first, second, bump))
+        _connect(first, "Color", bump, "Normal")
+        _connect(second, "Color", bump, "Normal")
+        _connect(bump, "Normal", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertFalse(record.supported)
+        self.assertEqual("AMBIGUOUS_BUMP_PATH", record.status)
+        self.assertIsNone(record.image)
+
+    def test_bump_ignores_unrelated_non_height_inputs(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        _disconnect_input(principled, "Normal")
+        actual = _image_node("Actual Normal", _image("ActualNormal", data=True))
+        unrelated = _image_node("Unrelated Strength", _image("WrongImage", data=True))
+        bump = _bump_node()
+        material.node_tree.nodes.extend((actual, unrelated, bump))
+        _connect(actual, "Color", bump, "Normal")
+        _connect(unrelated, "Color", bump, "Strength")
+        _connect(bump, "Normal", principled, "Normal")
+
+        record = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("ActualNormal", record.image_name)
 
     def test_direct_uv_map_node_is_recorded_and_must_match_source_uv(self):
         material = _complete_material()

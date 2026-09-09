@@ -1,4 +1,4 @@
-"""Pure Metallic texture-transfer regressions for Adaptive Atlas 0.5.2."""
+"""Pure Metallic texture-transfer regressions retained in Adaptive Atlas 0.5.3."""
 
 from pathlib import Path
 import tempfile

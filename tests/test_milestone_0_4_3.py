@@ -1,4 +1,4 @@
-"""Base Color milestone regressions retained through Adaptive Atlas 0.5.2."""
+"""Base Color milestone regressions retained through Adaptive Atlas 0.5.3."""
 
 import ast
 from pathlib import Path
@@ -14,7 +14,7 @@ class BaseColorTransferMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.5.2", manifest["version"])
+        self.assertEqual("0.5.3", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -41,7 +41,7 @@ class BaseColorTransferMilestoneTests(unittest.TestCase):
         self.assertNotIn("bpy.ops.object.bake", source)
         self.assertIn("generate_roughness_atlas", source)
         self.assertIn("MetallicTransfer", source)
-        self.assertNotIn("NormalTransfer", source)
+        self.assertIn("NormalTransfer", source)
         self.assertNotIn("save_render", source)
         self.assertNotIn(".save(", source)
 

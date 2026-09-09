@@ -1,4 +1,4 @@
-"""Checkpoint C regressions retained through Adaptive Atlas 0.5.2."""
+"""Checkpoint C regressions retained through Adaptive Atlas 0.5.3."""
 
 import ast
 from pathlib import Path
@@ -14,7 +14,7 @@ class FirstRealTextureAtlasCheckpointTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.5.2", manifest["version"])
+        self.assertEqual("0.5.3", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -52,7 +52,7 @@ class FirstRealTextureAtlasCheckpointTests(unittest.TestCase):
         self.assertNotIn('text="ORM"', ui)
         self.assertIn("generate_roughness_atlas", baking)
         self.assertIn("MetallicTransfer", baking)
-        self.assertNotIn("NormalTransfer", baking)
+        self.assertIn("NormalTransfer", baking)
         self.assertNotIn("bpy.ops.object.bake", baking)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):

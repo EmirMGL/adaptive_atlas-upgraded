@@ -1,14 +1,54 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.5.2 adds image-backed Metallic transfer to the accepted
-Base Color and Roughness Atlas pipeline, with exact mixed-resolution alignment,
-non-color handling, partial-source confirmation, and rollback-safe regeneration.
+atlases. Version 0.5.3 adds image-backed tangent-space Normal transfer to the
+accepted Base Color, Roughness, and Metallic Atlas pipeline, with exact
+mixed-resolution alignment, vector-aware resampling, non-color handling,
+partial-source confirmation, and rollback-safe regeneration.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. Normal, ORM pixel packing,
-rendered baking, the final atlas material, and optimized mesh output remain
-absent.
+from the normal UI and ignored by UV placement. ORM pixel packing, rendered
+baking, the final atlas material, and optimized mesh output remain absent.
+
+## 0.5.3 tangent-space Normal
+
+- **Generate Atlas Textures** now transfers any enabled subset of Base Color,
+  Roughness, Metallic, and Normal through the existing shared channel backend.
+- Compatible Normal discovery follows a fixed hierarchy from the Principled
+  BSDF Normal input: image-backed tangent Normal Map, direct Image Texture,
+  Image Texture through a pass-through Bump Normal input, then image-backed
+  Normal Map through a pass-through Bump Normal input. The first connected,
+  compatible shape is used; unrelated image nodes and unrelated Bump inputs
+  are ignored. Every source image must use Non-Color data and the designated
+  Source UV. Normal Map nodes must be tangent-space with Strength 1.0.
+- Normal pixels are decoded as signed tangent vectors, DirectX sources are
+  converted to Blender's OpenGL convention, the complete source image is
+  bilinear-resampled into the complete allocation, and filtered vectors are
+  renormalized before being stored with opaque alpha. Degenerate filtered
+  vectors resolve to the neutral tangent normal.
+- Unused or confirmed-missing Normal regions receive neutral `(0.5, 0.5, 1.0,
+  1.0)` data. Writes remain inside exact owned pixel rectangles and align with
+  the same `AdaptiveAtlasUV`, Base Color, Roughness, and Metallic geometry.
+- Object transforms do not modify tangent-space pixels. Because
+  `AdaptiveAtlasUV` is a positive scale/translation of Source UV, mirrored UV
+  handedness is preserved; no per-object or per-island normal flipping is
+  introduced.
+- Direct Image Texture paths are treated as already encoded OpenGL tangent
+  normals. Bump paths are supported only when Height is unlinked, making the
+  node a safe Normal-input pass-through. Linked Bump Height or combined
+  Height-plus-Normal processing is reported as incompatible because its
+  derivative-based result cannot be reproduced by direct image transfer.
+  Procedural, object-space/world-space, linked/non-default Normal Map Strength,
+  ambiguous, and arbitrary normal chains remain unsupported rather than
+  approximated.
+- Four-channel preparation and destination writes are one rollback-safe
+  transaction. Existing Base Color, Roughness, Metallic, generated-map save,
+  allocation, and UV behavior remains unchanged.
+- Project schema remains version 5; no migration is required from 0.5.2.
+- `scripts/blender_acceptance_0_5_3.py` creates isolated transformed/mirrored
+  fixtures, exercises all four Normal discovery paths, linked-Height rejection,
+  missing-source safety, and prints separate automated `[PASS]`/`[FAIL]`
+  results and manual checks.
 
 ## 0.5.2 Metallic
 
@@ -523,13 +563,13 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.5.2.zip`.
+4. Select `adaptive_atlas-0.5.3.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
 
-Run `scripts/blender_acceptance_0_5_2.py`, then perform its short printed
-Metallic alignment, UI, and save/reopen checklist.
+Run `scripts/blender_acceptance_0_5_3.py`, then perform its short printed
+Normal alignment, shading, UI, and missing-source checklist.
 
 ## Automated tests
 
@@ -564,7 +604,7 @@ rules, and lock validity.
   empty destination-image creation against the one master layout.
 - `core/baking.py`: shared direct-image transfer, resampling, exact-region
   composition, missing-source preflight, and destination rollback for Base
-  Color, Roughness, and Metallic.
+  Color, Roughness, Metallic, and tangent-space Normal.
 - `operators/images.py`: persistent output toggles, destination creation, and
   selected supported-map generation.
 - `ui/__init__.py`: compact non-visual settings and allocation controls.
@@ -592,7 +632,7 @@ rules, and lock validity.
   placement.
 - Blender save/reopen persistence still requires the manual checklist above;
   ordinary-Python tests validate the serialized form and RNA property shape.
-- Material analysis is intentionally limited to compatible direct Principled
-  Image Texture paths. Version 0.5.2 transfers Base Color, Roughness, and
-  Metallic only; Normal, other channel transfer, and packed pixel generation
-  remain later milestones.
+- Material analysis is intentionally limited to compatible Principled Image
+  Texture paths. Version 0.5.3 transfers Base Color, Roughness, Metallic, and
+  tangent-space Normal only; secondary channel transfer, final atlas-material
+  creation, and packed pixel generation remain later milestones.

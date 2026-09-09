@@ -1,10 +1,13 @@
-"""Read-only Principled material analysis for Adaptive Atlas 0.4.1.
+"""Read-only Principled material analysis through Adaptive Atlas 0.5.3.
 
 The analyzer discovers only deterministic Image Texture paths that the V1
 transfer pipeline can consume later. It never creates nodes or images and it
 does not evaluate procedural, constant-only, vertex-color, or arbitrary shader
-graphs. The implementation is duck typed so graph decisions can be tested in
-ordinary Python as well as exercised against Blender data-blocks.
+graphs. Tangent Normal discovery additionally recognizes the four explicit
+image-backed paths accepted by 0.5.3, while rejecting Bump Height processing
+that direct image transfer cannot reproduce. The implementation is duck typed
+so graph decisions can be tested in ordinary Python as well as exercised
+against Blender data-blocks.
 """
 
 from __future__ import annotations
@@ -26,6 +29,13 @@ MATERIAL_CHANNELS = (
     "NORMAL",
     "EMISSION",
     "ALPHA",
+)
+
+NORMAL_SOURCE_PRIORITY = (
+    "NORMAL_MAP",
+    "DIRECT_IMAGE",
+    "DIRECT_IMAGE_VIA_BUMP",
+    "NORMAL_MAP_VIA_BUMP",
 )
 
 CHANNEL_LABELS = {
@@ -92,6 +102,7 @@ class MaterialChannelAnalysis:
     connection_path: tuple[str, ...]
     normal_space: str | None
     normal_convention: str | None
+    normal_path: str | None
     issues: tuple[MaterialAnalysisIssue, ...]
 
     @property
@@ -132,6 +143,7 @@ def _node_type(node) -> str:
         "ShaderNodeUVMap": "UVMAP",
         "ShaderNodeTexCoord": "TEX_COORD",
         "ShaderNodeNormalMap": "NORMAL_MAP",
+        "ShaderNodeBump": "BUMP",
     }.get(str(getattr(node, "bl_idname", "")), "")
 
 
@@ -212,6 +224,7 @@ def _base_record(
         connection_path=connection_path,
         normal_space=None,
         normal_convention=None,
+        normal_path=None,
         issues=issues,
     )
 
@@ -319,6 +332,7 @@ def _analyze_image_source(
     source_socket,
     connection_path: tuple[str, ...],
     normal_node=None,
+    normal_path: str | None = None,
 ) -> MaterialChannelAnalysis:
     object_name = str(getattr(obj, "name", "<unnamed>"))
     issues: list[MaterialAnalysisIssue] = []
@@ -476,6 +490,45 @@ def _analyze_image_source(
                 material_name=material_name,
                 channel=channel,
             ))
+        if normal_convention not in {"OPENGL", "DIRECTX"}:
+            issues.append(_issue(
+                severity="ERROR",
+                code="NORMAL_CONVENTION_UNSUPPORTED",
+                message="Normal Map convention must be OpenGL or DirectX.",
+                object_name=object_name,
+                material_name=material_name,
+                channel=channel,
+            ))
+        strength_socket = _find_socket(
+            getattr(normal_node, "inputs", ()), ("Strength",)
+        )
+        strength_links = _active_links(strength_socket)
+        if strength_links:
+            issues.append(_issue(
+                severity="ERROR",
+                code="NORMAL_STRENGTH_LINK_UNSUPPORTED",
+                message="Linked Normal Map Strength is unsupported for image transfer.",
+                object_name=object_name,
+                material_name=material_name,
+                channel=channel,
+            ))
+        else:
+            try:
+                normal_strength = float(getattr(strength_socket, "default_value", 1.0))
+            except (TypeError, ValueError):
+                normal_strength = 1.0
+            if abs(normal_strength - 1.0) > 1.0e-6:
+                issues.append(_issue(
+                    severity="ERROR",
+                    code="NORMAL_STRENGTH_UNSUPPORTED",
+                    message=(
+                        "Normal Map Strength must be 1.0 for deterministic "
+                        "tangent-space image transfer."
+                    ),
+                    object_name=object_name,
+                    material_name=material_name,
+                    channel=channel,
+                ))
         normal_uv = str(getattr(normal_node, "uv_map", "")).strip() or _default_uv_layer(obj)
         if uv_layer is not None and normal_uv != uv_layer:
             issues.append(_issue(
@@ -513,6 +566,7 @@ def _analyze_image_source(
         connection_path=full_path,
         normal_space=normal_space,
         normal_convention=normal_convention,
+        normal_path=normal_path,
         issues=tuple(issues),
     )
 
@@ -570,6 +624,198 @@ def _material_principled(material, object_name: str):
         f"-> {_node_name(output)}.Surface",
     )
     return principled, path, None
+
+
+def _normal_issue(
+    *,
+    code: str,
+    message: str,
+    object_name: str,
+    material_name: str,
+):
+    return _issue(
+        severity="ERROR",
+        code=code,
+        message=message,
+        object_name=object_name,
+        material_name=material_name,
+        channel="NORMAL",
+    )
+
+
+def _normal_map_image_source(normal_node, *, object_name: str, material_name: str):
+    """Resolve the one Image Texture feeding a Normal Map Color input."""
+    color_socket = _find_socket(getattr(normal_node, "inputs", ()), ("Color",))
+    links = _active_links(color_socket)
+    if len(links) != 1:
+        return None, None, (), _normal_issue(
+            code="NORMAL_IMAGE_PATH_UNSUPPORTED",
+            message="Normal Map Color must have exactly one active Image Texture link.",
+            object_name=object_name,
+            material_name=material_name,
+        )
+    link = links[0]
+    image_node = getattr(link, "from_node", None)
+    image_socket = getattr(link, "from_socket", None)
+    if _node_type(image_node) != "TEX_IMAGE":
+        return None, None, (), _normal_issue(
+            code="NORMAL_IMAGE_PATH_UNSUPPORTED",
+            message="Normal Map Color must be linked directly from an Image Texture.",
+            object_name=object_name,
+            material_name=material_name,
+        )
+    path = (
+        f"{_node_name(image_node)}.{_socket_name(image_socket)} -> "
+        f"{_node_name(normal_node)}.Color",
+    )
+    return image_node, image_socket, path, None
+
+
+def _resolve_normal_image_source(
+    *,
+    source_node,
+    source_socket,
+    principled,
+    principled_socket,
+    surface_path: tuple[str, ...],
+    object_name: str,
+    material_name: str,
+):
+    """Resolve the supported Normal graph hierarchy without shader evaluation.
+
+    A Bump node is safe for image transfer only as a no-op pass-through: Blender
+    passes its Normal input through when Height is unlinked. Any linked Height
+    requires derivative-based processing that this image-transfer backend does
+    not reproduce.
+    """
+    direct_path = (
+        f"{_node_name(source_node)}.{_socket_name(source_socket)} -> "
+        f"{_node_name(principled)}.{_socket_name(principled_socket)}",
+    ) + surface_path
+    source_type = _node_type(source_node)
+    source_output = _socket_name(source_socket)
+
+    # Priority 1: Image Texture -> Normal Map -> Principled Normal.
+    if source_type == "NORMAL_MAP" and source_output == "Normal":
+        image_node, image_socket, image_path, issue = _normal_map_image_source(
+            source_node,
+            object_name=object_name,
+            material_name=material_name,
+        )
+        return (
+            image_node,
+            image_socket,
+            source_node,
+            "NORMAL_MAP",
+            image_path + direct_path,
+            issue,
+        )
+
+    # Priority 2: Image Texture -> Principled Normal. This is treated as an
+    # already encoded OpenGL tangent-space normal image.
+    if source_type == "TEX_IMAGE":
+        return source_node, source_socket, None, "DIRECT_IMAGE", direct_path, None
+
+    if source_type != "BUMP" or source_output != "Normal":
+        return None, None, None, None, direct_path, _normal_issue(
+            code="NORMAL_PATH_UNSUPPORTED",
+            message=(
+                "Normal requires a supported Image Texture, Normal Map, or "
+                "pass-through Bump path."
+            ),
+            object_name=object_name,
+            material_name=material_name,
+        )
+    if bool(getattr(source_node, "mute", False)):
+        return None, None, None, None, direct_path, _normal_issue(
+            code="MUTED_BUMP_UNSUPPORTED",
+            message="A muted Bump node cannot provide a deterministic Normal source.",
+            object_name=object_name,
+            material_name=material_name,
+        )
+
+    height_socket = _find_socket(getattr(source_node, "inputs", ()), ("Height",))
+    normal_socket = _find_socket(getattr(source_node, "inputs", ()), ("Normal",))
+    height_links = _active_links(height_socket)
+    normal_links = _active_links(normal_socket)
+    if len(height_links) > 1 or len(normal_links) > 1:
+        return None, None, None, None, direct_path, _normal_issue(
+            code="AMBIGUOUS_BUMP_PATH",
+            message="Bump Height and Normal inputs must each have at most one active link.",
+            object_name=object_name,
+            material_name=material_name,
+        )
+
+    if height_links:
+        if normal_links:
+            message = (
+                "Bump combines linked Height processing with a Normal input; the "
+                "existing image-transfer backend cannot reproduce the combined result."
+            )
+        else:
+            message = (
+                "A linked Bump Height source requires derivative-based height-to-normal "
+                "processing that the existing image-transfer backend cannot reproduce."
+            )
+        return None, None, None, None, direct_path, _normal_issue(
+            code="BUMP_HEIGHT_PROCESSING_UNSUPPORTED",
+            message=message,
+            object_name=object_name,
+            material_name=material_name,
+        )
+
+    if len(normal_links) != 1:
+        return None, None, None, None, direct_path, _normal_issue(
+            code="BUMP_NORMAL_SOURCE_MISSING",
+            message="Bump has no linked Height processing and needs one Normal input source.",
+            object_name=object_name,
+            material_name=material_name,
+        )
+
+    bump_link = normal_links[0]
+    bump_source = getattr(bump_link, "from_node", None)
+    bump_socket = getattr(bump_link, "from_socket", None)
+    bump_path = (
+        f"{_node_name(bump_source)}.{_socket_name(bump_socket)} -> "
+        f"{_node_name(source_node)}.Normal",
+    ) + direct_path
+
+    # Priority 3: Image Texture -> Bump Normal -> Principled Normal.
+    if _node_type(bump_source) == "TEX_IMAGE":
+        return (
+            bump_source,
+            bump_socket,
+            None,
+            "DIRECT_IMAGE_VIA_BUMP",
+            bump_path,
+            None,
+        )
+
+    # Priority 4: Image Texture -> Normal Map -> Bump Normal -> Principled.
+    if _node_type(bump_source) == "NORMAL_MAP" and _socket_name(bump_socket) == "Normal":
+        image_node, image_socket, image_path, issue = _normal_map_image_source(
+            bump_source,
+            object_name=object_name,
+            material_name=material_name,
+        )
+        return (
+            image_node,
+            image_socket,
+            bump_source,
+            "NORMAL_MAP_VIA_BUMP",
+            image_path + bump_path,
+            issue,
+        )
+
+    return None, None, None, None, bump_path, _normal_issue(
+        code="BUMP_NORMAL_PATH_UNSUPPORTED",
+        message=(
+            "Bump Normal must be linked directly from an Image Texture or from "
+            "an image-backed Normal Map node."
+        ),
+        object_name=object_name,
+        material_name=material_name,
+    )
 
 
 def analyze_material_slot(obj, material, material_slot: int = 0):
@@ -672,16 +918,25 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
             f"{_node_name(principled)}.{_socket_name(principled_socket)}",
         ) + surface_path
         normal_node = None
+        normal_path = None
         if channel == "NORMAL":
-            if _node_type(source_node) != "NORMAL_MAP" or _socket_name(source_socket) != "Normal":
-                issue = _issue(
-                    severity="ERROR",
-                    code="NORMAL_PATH_UNSUPPORTED",
-                    message="Normal requires Image Texture Color -> tangent Normal Map -> Principled Normal.",
-                    object_name=object_name,
-                    material_name=material_name,
-                    channel=channel,
-                )
+            (
+                image_node,
+                source_socket,
+                normal_node,
+                normal_path,
+                channel_path,
+                issue,
+            ) = _resolve_normal_image_source(
+                source_node=source_node,
+                source_socket=source_socket,
+                principled=principled,
+                principled_socket=principled_socket,
+                surface_path=surface_path,
+                object_name=object_name,
+                material_name=material_name,
+            )
+            if issue is not None:
                 records.append(_base_record(
                     object_name=object_name,
                     material_slot=material_slot,
@@ -691,34 +946,6 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
                     connection_path=channel_path,
                 ))
                 continue
-            normal_node = source_node
-            color_socket = _find_socket(getattr(normal_node, "inputs", ()), ("Color",))
-            normal_links = _active_links(color_socket)
-            if len(normal_links) != 1 or _node_type(getattr(normal_links[0], "from_node", None)) != "TEX_IMAGE":
-                issue = _issue(
-                    severity="ERROR",
-                    code="NORMAL_IMAGE_PATH_UNSUPPORTED",
-                    message="Normal Map Color must be linked directly from one Image Texture.",
-                    object_name=object_name,
-                    material_name=material_name,
-                    channel=channel,
-                )
-                records.append(_base_record(
-                    object_name=object_name,
-                    material_slot=material_slot,
-                    material_name=material_name,
-                    channel=channel,
-                    issues=(issue,),
-                    connection_path=channel_path,
-                ))
-                continue
-            image_link = normal_links[0]
-            image_node = image_link.from_node
-            source_socket = image_link.from_socket
-            channel_path = (
-                f"{_node_name(image_node)}.{_socket_name(source_socket)} -> "
-                f"{_node_name(normal_node)}.Color",
-            ) + channel_path
         else:
             if _node_type(source_node) != "TEX_IMAGE":
                 issue = _issue(
@@ -752,6 +979,7 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
             source_socket=source_socket,
             connection_path=channel_path,
             normal_node=normal_node,
+            normal_path=normal_path,
         ))
     return tuple(records)
 
