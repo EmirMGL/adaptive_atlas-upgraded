@@ -14,7 +14,7 @@ class NormalMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.6.3", manifest["version"])
+        self.assertEqual("0.7.2", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -43,20 +43,20 @@ class NormalMilestoneTests(unittest.TestCase):
         self.assertIn("build_normal_transfer_plans", source)
         self.assertIn("resample_tangent_normal_rgba", source)
         self.assertIn("generate_normal_atlas", source)
-        self.assertNotIn('"AO": TransferChannelDefinition', source)
-        self.assertNotIn('"EMISSION": TransferChannelDefinition', source)
-        self.assertNotIn('"ALPHA": TransferChannelDefinition', source)
+        self.assertIn('"AO": TransferChannelDefinition', source)
+        self.assertIn('"EMISSION": TransferChannelDefinition', source)
+        self.assertIn('"ALPHA": TransferChannelDefinition', source)
         self.assertNotIn("bpy.ops.object.bake", source)
 
     def test_operator_and_ui_enable_normal_transfer(self):
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('("NORMAL", "output_normal")', operators)
-        self.assertIn("tangent-space Normal", operators)
-        self.assertIn("project.output_normal", ui)
+        self.assertIn("CHANNEL_DEFINITIONS", operators)
+        self.assertIn("enabled image-backed channels", operators)
+        self.assertIn("definition.property_name", ui)
         self.assertIn("column.separator(factor=0.12)", ui)
-        self.assertNotIn('text="PACKED MAPS"', ui)
-        self.assertNotIn('text="ORM"', ui)
+        self.assertIn('text="PACKED MAPS"', ui)
+        self.assertIn('orm_control.output_id = "ORM"', ui)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):
         helper_path = REPOSITORY / "scripts" / "blender_acceptance_0_5_3.py"

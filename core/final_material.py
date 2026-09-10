@@ -1,4 +1,4 @@
-"""Create the shared Adaptive Atlas Principled material for milestone 0.6.1.
+"""Create the shared Adaptive Atlas Principled material through 0.7.2.
 
 The material consumes only current generated core-PBR destinations from the
 existing image system.  It never searches by a partial name and never falls
@@ -32,13 +32,19 @@ CORE_MATERIAL_CHANNELS = (
     "ROUGHNESS",
     "METALLIC",
     "NORMAL",
+    "AO",
+    "EMISSION",
+    "ALPHA",
 )
 
 _TEXTURE_NODE_NAMES = {
     "BASE_COLOR": "Adaptive Atlas Base Color",
     "ROUGHNESS": "Adaptive Atlas Roughness",
     "METALLIC": "Adaptive Atlas Metallic",
-    "NORMAL": "Adaptive Atlas Normal",
+    "NORMAL": "Atlas Normal Image",
+    "AO": "Atlas AO Image",
+    "EMISSION": "Adaptive Atlas Emission",
+    "ALPHA": "Adaptive Atlas Alpha",
 }
 
 
@@ -119,6 +125,17 @@ def _socket(sockets, name: str):
     return socket
 
 
+def _socket_any(sockets, *names: str):
+    for name in names:
+        try:
+            return _socket(sockets, name)
+        except FinalMaterialError:
+            pass
+    raise FinalMaterialError(
+        f"Required shader socket is unavailable: {' / '.join(names)}"
+    )
+
+
 def build_final_material_plan(project, images) -> FinalMaterialPlan:
     """Resolve exact current generated images for the supported core channels."""
     image_plan = build_atlas_image_plan(project)
@@ -181,6 +198,10 @@ def _configure_material(material, plan: FinalMaterialPlan) -> None:
     material.use_nodes = True
     if hasattr(material, "use_fake_user"):
         material.use_fake_user = True
+    if any(binding.channel == "ALPHA" for binding in plan.bindings) and hasattr(
+        material, "surface_render_method"
+    ):
+        material.surface_render_method = "DITHERED"
     tree = getattr(material, "node_tree", None)
     if tree is None:
         raise FinalMaterialError("Blender did not create a shader node tree.")
@@ -208,10 +229,13 @@ def _configure_material(material, plan: FinalMaterialPlan) -> None:
     )
 
     y_positions = {
-        "BASE_COLOR": 420.0,
-        "ROUGHNESS": 160.0,
-        "METALLIC": -100.0,
-        "NORMAL": -420.0,
+        "AO": 780.0,
+        "BASE_COLOR": 520.0,
+        "METALLIC": 260.0,
+        "ROUGHNESS": 0.0,
+        "ALPHA": -260.0,
+        "NORMAL": -520.0,
+        "EMISSION": -780.0,
     }
     for binding in plan.bindings:
         texture = nodes.new("ShaderNodeTexImage")
@@ -229,8 +253,8 @@ def _configure_material(material, plan: FinalMaterialPlan) -> None:
 
         if binding.channel == "NORMAL":
             normal_map = nodes.new("ShaderNodeNormalMap")
-            normal_map.name = "Adaptive Atlas Normal Map"
-            normal_map.label = "Tangent Normal"
+            normal_map.name = "Normal Map"
+            normal_map.label = "Normal Map"
             normal_map.space = "TANGENT"
             normal_map.uv_map = ADAPTIVE_ATLAS_UV_NAME
             if hasattr(normal_map, "convention"):
@@ -247,14 +271,31 @@ def _configure_material(material, plan: FinalMaterialPlan) -> None:
             )
             continue
 
-        target_socket = {
-            "BASE_COLOR": "Base Color",
-            "ROUGHNESS": "Roughness",
-            "METALLIC": "Metallic",
-        }[binding.channel]
+        if binding.channel == "AO":
+            ao_node = nodes.new("ShaderNodeAmbientOcclusion")
+            ao_node.name = "Ambient Occlusion"
+            ao_node.label = "Ambient Occlusion"
+            ao_node.location = (-110.0, y_positions[binding.channel])
+            links.new(
+                _socket(texture.outputs, "Color"),
+                _socket(ao_node.inputs, "Color"),
+            )
+            continue
+
+        if binding.channel == "EMISSION":
+            target_socket = _socket_any(
+                principled.inputs, "Emission Color", "Emission"
+            )
+        else:
+            target_socket = _socket(principled.inputs, {
+                "BASE_COLOR": "Base Color",
+                "ROUGHNESS": "Roughness",
+                "METALLIC": "Metallic",
+                "ALPHA": "Alpha",
+            }[binding.channel])
         links.new(
             _socket(texture.outputs, "Color"),
-            _socket(principled.inputs, target_socket),
+            target_socket,
         )
 
     _set_custom(material, MANAGED_MATERIAL_KEY, True)

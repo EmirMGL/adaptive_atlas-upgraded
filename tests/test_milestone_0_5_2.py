@@ -14,7 +14,7 @@ class MetallicMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.6.3", manifest["version"])
+        self.assertEqual("0.7.2", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -42,23 +42,23 @@ class MetallicMilestoneTests(unittest.TestCase):
         self.assertIn("build_metallic_transfer_plans", source)
         self.assertIn("generate_metallic_atlas", source)
         self.assertIn('"NORMAL": TransferChannelDefinition', source)
-        self.assertNotIn('"AO": TransferChannelDefinition', source)
+        self.assertIn('"AO": TransferChannelDefinition', source)
         self.assertNotIn("bpy.ops.object.bake", source)
 
     def test_operator_and_compact_save_ui_include_metallic(self):
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('(\"METALLIC\", \"output_metallic\")', operators)
-        self.assertIn("Base Color, Roughness, Metallic, and tangent-space Normal", operators)
-        self.assertIn("project.output_metallic", ui)
+        self.assertIn("definition.property_name", operators)
+        self.assertIn("optionally pack ORM", operators)
+        self.assertIn("definition.property_name", ui)
         self.assertIn("row.split(factor=0.85", ui)
         self.assertIn("split(factor=1.0 / 3.0", ui)
         self.assertIn('text=""', ui)
         self.assertIn('icon="FILE_TICK"', ui)
         self.assertNotIn('text="Save",\n            icon="FILE_TICK"', ui)
         self.assertIn('text="Save Generated Maps"', ui)
-        self.assertNotIn('text="PACKED MAPS"', ui)
-        self.assertNotIn('text="ORM"', ui)
+        self.assertIn('text="PACKED MAPS"', ui)
+        self.assertIn('orm_control.output_id = "ORM"', ui)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):
         helper_path = REPOSITORY / "scripts" / "blender_acceptance_0_5_2.py"

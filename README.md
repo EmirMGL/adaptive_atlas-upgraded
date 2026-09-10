@@ -1,14 +1,66 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.6.3 adds validated texture output directories, predictable
-or artist-specified filenames, per-channel lossless formats, unsaved-image
-status, and explicit overwrite handling while protecting source image paths.
+atlases. Version 0.7.2 completes the first end-to-end workflow, adds
+image-backed AO/Emission/Alpha transfer, and adds optional ORM packing.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
-from the normal UI and ignored by UV placement. ORM pixel packing, rendered
-baking, joined output meshes, secondary-channel transfer, and packed-map pixel
-generation remain absent.
+from the normal UI and ignored by UV placement. Rendered baking, geometry AO,
+complex procedural transparency, and joined output meshes remain absent.
+
+## 0.7.0–0.7.2 end-to-end workflow, secondary channels, and ORM
+
+- The accepted core workflow remains one transaction-safe path from hierarchy,
+  allocation, locks, and `AdaptiveAtlasUV` through material analysis, complete
+  source-image transfer, final material, non-destructive copies, and saving.
+- AO is recognized only when an Image Texture is deliberately connected to an
+  Ambient Occlusion node Color input. No texture-name guessing or geometry AO
+  is performed.
+- Emission transfers compatible Image Texture Color data. Alpha recognizes,
+  in priority order, Image Texture Alpha or Color into Principled Alpha, then
+  a direct Image Texture factor driving a simple Transparent/Principled Mix
+  Shader chain. Procedural transparency remains an explicit unsupported case.
+- Normal discovery preserves the connected hierarchy first, then accepts one
+  floating `Image Texture -> Normal Map`, followed by one floating pass-through
+  `Image Texture -> Bump Normal` marker. Normal Map markers outrank Bump markers;
+  multiple candidates at the winning priority are reported as ambiguous, and
+  Bump Height processing remains unsupported.
+- Optional ORM packs `R=AO`, `G=Roughness`, and `B=Metallic`. Dependencies can
+  be generated in memory without standalone images. Compatibility is evaluated
+  per object and channel; merely having an image in the file or material does
+  not make it an ORM source.
+- A compatible AO image uses one direct Image Texture Color or Alpha output into
+  an Ambient Occlusion node's Color input. Compatible Roughness and Metallic
+  images use one direct Image Texture Color or Alpha output into the matching
+  Principled BSDF input. Across the material slots used by one object, the
+  source image, selected image output, and interpretation must be consistent.
+- Every ORM image must be a readable, non-empty `FILE` or `GENERATED` image,
+  use Flat projection, resolve to the object's designated Source UV, and cover
+  the complete source tile. Color-output AO/Roughness/Metallic masks must use
+  Non-Color/data interpretation; Alpha outputs are already scalar data. After
+  transfer, each mask's RGB values must be grayscale before it can be packed.
+- A missing AO channel is safely represented as `1.0` (unoccluded). An unlinked
+  Principled Roughness or Metallic input uses its finite `0..1` material value,
+  provided that value agrees across the object's used material slots. An object
+  without a material uses the channel defaults Roughness `1.0` and Metallic
+  `0.0`. These values affect ORM only; a selected standalone map retains its
+  existing confirmation/background behavior.
+- Connected procedural paths, missing images on connected Image Texture nodes,
+  wrong color/data interpretation, unsupported image sources/projection/UVs,
+  multiple or inconsistent per-slot images, and non-grayscale mask pixels are
+  incompatible rather than “missing.” ORM stops with the concrete reason and
+  leaves the last valid packed image unchanged.
+- ORM image pixels and grayscale compatibility are checked in a read-only
+  preflight before texture generation or destination mutation begins. Errors
+  identify the first incompatible object and channel.
+- The final shared material supports generated AO, Emission, and Alpha maps.
+  Normal uses `Atlas Normal Image -> Normal Map -> Principled Normal`; AO uses
+  `Atlas AO Image -> Ambient Occlusion` as a deliberately floating marker.
+  Alpha enables Blender 5.2's Dithered surface render method.
+- Project schema remains version 5: all output selections, including ORM, were
+  already persisted by the accepted schema and require no migration.
+- `scripts/blender_acceptance_0_7_2.py` covers 0.7.0, 0.7.1, and 0.7.2 with
+  `[PASS]` / `[FAIL]` results and a focused manual Blender checklist.
 
 ## 0.6.3 texture output management
 

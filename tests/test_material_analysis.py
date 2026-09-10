@@ -23,8 +23,8 @@ class _Layers(list):
         self.active_render = next((item for item in self if item.name == render), None)
 
 
-def _socket(name):
-    return SimpleNamespace(name=name, links=[])
+def _socket(name, default_value=None):
+    return SimpleNamespace(name=name, links=[], default_value=default_value)
 
 
 def _node(node_type, name, *, inputs=(), outputs=(), **values):
@@ -41,6 +41,21 @@ def _node(node_type, name, *, inputs=(), outputs=(), **values):
 def _connect(from_node, output_name, to_node, input_name):
     output = from_node.outputs.get(output_name)
     target = to_node.inputs.get(input_name)
+    link = SimpleNamespace(
+        from_node=from_node,
+        from_socket=output,
+        to_node=to_node,
+        to_socket=target,
+        is_valid=True,
+        is_muted=False,
+    )
+    output.links.append(link)
+    target.links.append(link)
+    return link
+
+
+def _connect_socket(from_node, output_name, to_node, target):
+    output = from_node.outputs.get(output_name)
     link = SimpleNamespace(
         from_node=from_node,
         from_socket=output,
@@ -113,10 +128,13 @@ def _principled_graph():
     principled = _node(
         "BSDF_PRINCIPLED",
         "Principled BSDF",
-        inputs=tuple(_socket(name) for name in (
-            "Base Color", "Roughness", "Metallic", "Normal",
-            "Emission Color", "Alpha",
-        )),
+        inputs=tuple(
+            _socket(name, {"Roughness": 0.42, "Metallic": 0.15}.get(name))
+            for name in (
+                "Base Color", "Roughness", "Metallic", "Normal",
+                "Emission Color", "Alpha",
+            )
+        ),
         outputs=(_socket("BSDF"),),
     )
     output = _node(
@@ -137,6 +155,7 @@ def _complete_material(name="Supported"):
         "ROUGHNESS": _image("Rough", data=True),
         "METALLIC": _image("Metal", data=True),
         "NORMAL": _image("Normal", data=True),
+        "AO": _image("AO", data=True),
         "EMISSION": _image("Emission"),
         "ALPHA": _image("Alpha"),
     }
@@ -157,6 +176,15 @@ def _complete_material(name="Supported"):
     nodes.extend((image_node, normal_map))
     _connect(image_node, "Color", normal_map, "Color")
     _connect(normal_map, "Normal", principled, "Normal")
+    ao_image = _image_node("AO", images["AO"])
+    ao_node = _node(
+        "AMBIENT_OCCLUSION",
+        "Ambient Occlusion",
+        inputs=(_socket("Color"), _socket("Distance"), _socket("Normal")),
+        outputs=(_socket("Color"), _socket("AO")),
+    )
+    nodes.extend((ao_image, ao_node))
+    _connect(ao_image, "Color", ao_node, "Color")
     return SimpleNamespace(
         name=name,
         use_nodes=True,
@@ -180,6 +208,162 @@ def _object(material, *, name="Object", source_uv="UVMap", enabled=True, layers=
 
 
 class MaterialAnalysisTests(unittest.TestCase):
+    def test_floating_image_to_normal_map_is_supported(self):
+        material = _complete_material()
+        principled = next(
+            node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"
+        )
+        _disconnect_input(principled, "Normal")
+
+        record = analyze_object_materials(_object(material)).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("FLOATING_NORMAL_MAP", record.normal_path)
+        self.assertEqual(("NORMAL.Color -> Normal Map.Color",), record.connection_path[-1:])
+
+    def test_floating_image_to_bump_normal_is_supported(self):
+        principled, _output, nodes = _principled_graph()
+        image_node = _image_node("Floating Normal", _image("FloatingNormal", data=True))
+        bump = _bump_node("Floating Bump")
+        nodes.extend((image_node, bump))
+        _connect(image_node, "Color", bump, "Normal")
+        material = SimpleNamespace(
+            name="Floating Bump Material",
+            use_nodes=True,
+            node_tree=SimpleNamespace(nodes=nodes),
+        )
+
+        record = analyze_object_materials(_object(material)).records_for_channel("NORMAL")[0]
+
+        self.assertTrue(record.supported)
+        self.assertEqual("FLOATING_IMAGE_VIA_BUMP", record.normal_path)
+        self.assertIn("Floating Normal.Color -> Floating Bump.Normal", record.connection_path)
+
+    def test_floating_normal_map_priority_is_deterministic_and_ambiguous_peers_fail(self):
+        principled, _output, nodes = _principled_graph()
+        bump_image = _image_node("Bump Image", _image("BumpImage", data=True))
+        bump = _bump_node("Floating Bump")
+        normal_image = _image_node("Preferred Image", _image("Preferred", data=True))
+        normal_map = _normal_map_node("Preferred Normal Map")
+        nodes.extend((bump_image, bump, normal_image, normal_map))
+        _connect(bump_image, "Color", bump, "Normal")
+        _connect(normal_image, "Color", normal_map, "Color")
+        material = SimpleNamespace(
+            name="Floating Priority",
+            use_nodes=True,
+            node_tree=SimpleNamespace(nodes=nodes),
+        )
+        obj = _object(material)
+
+        preferred = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+        self.assertTrue(preferred.supported)
+        self.assertEqual("Preferred", preferred.image_name)
+        self.assertEqual("FLOATING_NORMAL_MAP", preferred.normal_path)
+
+        second_image = _image_node("Second Image", _image("Second", data=True))
+        second_map = _normal_map_node("Second Normal Map")
+        nodes.extend((second_image, second_map))
+        _connect(second_image, "Color", second_map, "Color")
+
+        ambiguous = analyze_object_materials(obj).records_for_channel("NORMAL")[0]
+        self.assertFalse(ambiguous.supported)
+        self.assertEqual("FLOATING_NORMAL_SOURCE_AMBIGUOUS", ambiguous.status)
+
+    def test_ao_requires_deliberate_image_to_ambient_occlusion_connection(self):
+        material = _complete_material()
+        obj = _object(material)
+        ao_node = next(
+            node for node in material.node_tree.nodes
+            if node.type == "AMBIENT_OCCLUSION"
+        )
+        supported = analyze_object_materials(obj).records_for_channel("AO")[0]
+        self.assertTrue(supported.supported)
+        self.assertIn("Ambient Occlusion.Color", supported.connection_path[-1])
+
+        _disconnect_input(ao_node, "Color")
+        unrelated = _image_node("Unrelated AO Name", _image("GuessedAO", data=True))
+        material.node_tree.nodes.append(unrelated)
+        missing = analyze_object_materials(obj).records_for_channel("AO")[0]
+        self.assertFalse(missing.supported)
+        self.assertEqual("AO_SOURCE_MISSING", missing.status)
+        self.assertEqual(1.0, missing.constant_value)
+
+    def test_unlinked_orm_scalars_retain_representable_material_values(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(
+            node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"
+        )
+        _disconnect_input(principled, "Roughness")
+        _disconnect_input(principled, "Metallic")
+
+        report = analyze_object_materials(obj)
+
+        roughness = report.records_for_channel("ROUGHNESS")[0]
+        metallic = report.records_for_channel("METALLIC")[0]
+        self.assertEqual("CONSTANT_INPUT_UNSUPPORTED", roughness.status)
+        self.assertEqual(0.42, roughness.constant_value)
+        self.assertEqual("CONSTANT_INPUT_UNSUPPORTED", metallic.status)
+        self.assertEqual(0.15, metallic.constant_value)
+
+    def test_alpha_color_to_principled_is_supported_after_alpha_output_priority(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(
+            node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"
+        )
+        _disconnect_input(principled, "Alpha")
+        image_node = _image_node("Alpha Color", _image("AlphaColor", data=True))
+        material.node_tree.nodes.append(image_node)
+        _connect(image_node, "Color", principled, "Alpha")
+
+        record = analyze_object_materials(obj).records_for_channel("ALPHA")[0]
+        self.assertTrue(record.supported)
+        self.assertEqual("Color", record.source_output)
+        self.assertFalse(record.value_inverted)
+
+    def test_simple_transparent_mix_alpha_chain_tracks_factor_orientation(self):
+        material = _complete_material()
+        obj = _object(material)
+        principled = next(
+            node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"
+        )
+        output = next(
+            node for node in material.node_tree.nodes if node.type == "OUTPUT_MATERIAL"
+        )
+        alpha_image = next(node for node in material.node_tree.nodes if node.name == "ALPHA")
+        _disconnect_input(principled, "Alpha")
+        _disconnect_input(output, "Surface")
+        transparent = _node(
+            "BSDF_TRANSPARENT", "Transparent BSDF",
+            inputs=(_socket("Color"),), outputs=(_socket("BSDF"),),
+        )
+        mix = _node(
+            "MIX_SHADER", "Mix Shader",
+            inputs=(_socket("Factor"), _socket("Shader"), _socket("Shader")),
+            outputs=(_socket("Shader"),),
+        )
+        material.node_tree.nodes.extend((transparent, mix))
+        _connect(alpha_image, "Alpha", mix, "Factor")
+        _connect_socket(transparent, "BSDF", mix, mix.inputs[1])
+        _connect_socket(principled, "BSDF", mix, mix.inputs[2])
+        _connect(mix, "Shader", output, "Surface")
+
+        record = analyze_object_materials(obj).records_for_channel("ALPHA")[0]
+        self.assertTrue(record.supported)
+        self.assertEqual("Alpha", record.source_output)
+        self.assertFalse(record.value_inverted)
+
+        for socket in mix.inputs[1:]:
+            for link in tuple(socket.links):
+                link.from_socket.links.remove(link)
+            socket.links.clear()
+        _connect_socket(principled, "BSDF", mix, mix.inputs[1])
+        _connect_socket(transparent, "BSDF", mix, mix.inputs[2])
+        inverted = analyze_object_materials(obj).records_for_channel("ALPHA")[0]
+        self.assertTrue(inverted.supported)
+        self.assertTrue(inverted.value_inverted)
+
     def test_normal_source_priority_is_explicit(self):
         self.assertEqual(
             (
@@ -199,7 +383,7 @@ class MaterialAnalysisTests(unittest.TestCase):
         report = analyze_object_materials(obj)
 
         self.assertEqual(MATERIAL_CHANNELS, report.supported_channels)
-        self.assertEqual(6, len(report.channels))
+        self.assertEqual(7, len(report.channels))
         self.assertEqual(before_nodes, tuple(material.node_tree.nodes))
         for record in report.channels:
             with self.subTest(channel=record.channel):
@@ -445,7 +629,7 @@ class MaterialAnalysisTests(unittest.TestCase):
     def test_missing_material_produces_one_record_per_channel(self):
         obj = _object(None)
         report = analyze_object_materials(obj)
-        self.assertEqual(6, len(report.channels))
+        self.assertEqual(7, len(report.channels))
         self.assertTrue(all(record.status == "MATERIAL_MISSING" for record in report.channels))
 
 

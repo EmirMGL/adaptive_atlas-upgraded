@@ -81,6 +81,10 @@ def _remove_normal_source(obj):
         node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"
     )
     principled.inputs.get("Normal").links.clear()
+    normal_map = next(
+        node for node in material.node_tree.nodes if node.type == "NORMAL_MAP"
+    )
+    normal_map.inputs.get("Color").links.clear()
 
 
 def _decoded_length(pixel):

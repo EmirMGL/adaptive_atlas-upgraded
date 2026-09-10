@@ -14,7 +14,7 @@ class AtlasImageMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.6.3", manifest["version"])
+        self.assertEqual("0.7.2", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -57,9 +57,9 @@ class AtlasImageMilestoneTests(unittest.TestCase):
     def test_ui_uses_lit_channel_buttons(self):
         source = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn('text="OUTPUT MAPS"', source)
-        self.assertNotIn('text="PACKED MAPS"', source)
+        self.assertIn('text="PACKED MAPS"', source)
         self.assertIn("depress=active", source)
-        self.assertNotIn("depress=orm_active", source)
+        self.assertIn("depress=orm_active", source)
         self.assertIn('text="Generate Atlas Textures"', source)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):

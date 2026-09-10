@@ -130,6 +130,48 @@ def _draw_output_configuration(layout, project) -> None:
         if index + 1 < len(CHANNEL_DEFINITIONS):
             column.separator(factor=0.12)
 
+    box.separator()
+    box.label(text="PACKED MAPS", icon="NODETREE")
+    orm_active = bool(getattr(project, "packed_orm", False))
+    orm_row = box.row(align=True)
+    orm_control = orm_row.operator(
+        "adaptive_atlas.set_output_enabled",
+        text="ORM (AO / Roughness / Metallic)",
+        icon="CHECKBOX_HLT" if orm_active else "CHECKBOX_DEHLT",
+        depress=orm_active,
+    )
+    orm_control.output_id = "ORM"
+    orm_control.enabled = not orm_active
+    orm_save = orm_row.operator(
+        "adaptive_atlas.save_generated_map",
+        text="",
+        icon="FILE_TICK",
+    )
+    orm_save.output_id = "ORM"
+    orm_destination = destinations.get("ORM")
+    if orm_active and orm_destination is not None and output_plan is not None:
+        orm_image = bpy.data.images.get(orm_destination.image_name)
+        orm_issue = current_generated_destination_issue(
+            orm_image, output_plan, orm_destination,
+        )
+        if orm_issue is None:
+            try:
+                orm_path = bpy.path.abspath(orm_destination.save_path)
+            except Exception:
+                orm_path = ""
+            orm_unsaved = current_destination_unsaved_issue(
+                orm_image,
+                output_plan,
+                orm_destination,
+                filepath=orm_path,
+            )
+            box.label(
+                text="ORM: Unsaved" if orm_unsaved else "ORM: Saved",
+                icon="ERROR" if orm_unsaved else "CHECKMARK",
+            )
+        else:
+            box.label(text="ORM: Not Generated", icon="IMAGE_DATA")
+
     if output_plan_error:
         error_row = box.row()
         error_row.alert = True
@@ -140,10 +182,11 @@ def _draw_output_configuration(layout, project) -> None:
         project.initialized
         and project.region_state_json
         and (
-            project.output_base_color
-            or project.output_roughness
-            or project.output_metallic
-            or project.output_normal
+            any(
+                bool(getattr(project, definition.property_name, False))
+                for definition in CHANNEL_DEFINITIONS
+            )
+            or getattr(project, "packed_orm", False)
         )
     )
     generate_row.operator(

@@ -14,7 +14,7 @@ class FirstRealTextureAtlasCheckpointTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.6.3", manifest["version"])
+        self.assertEqual("0.7.2", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -43,13 +43,13 @@ class FirstRealTextureAtlasCheckpointTests(unittest.TestCase):
         self.assertIn("cancel_default=True", operators)
         self.assertIn("issue.display_message", operators)
 
-    def test_base_color_checkpoint_remains_supported_and_orm_is_hidden(self):
+    def test_base_color_checkpoint_remains_supported_alongside_later_outputs(self):
         baking = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("save_base_color_atlas", baking)
         self.assertIn('text="Save Generated Maps"', ui)
-        self.assertNotIn('text="PACKED MAPS"', ui)
-        self.assertNotIn('text="ORM"', ui)
+        self.assertIn('text="PACKED MAPS"', ui)
+        self.assertIn('orm_control.output_id = "ORM"', ui)
         self.assertIn("generate_roughness_atlas", baking)
         self.assertIn("MetallicTransfer", baking)
         self.assertIn("NormalTransfer", baking)

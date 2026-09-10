@@ -1,4 +1,4 @@
-"""Read-only Principled material analysis through Adaptive Atlas 0.6.1.
+"""Read-only Principled material analysis through Adaptive Atlas 0.7.2.
 
 The analyzer discovers only deterministic Image Texture paths that the V1
 transfer pipeline can consume later. It never creates nodes or images and it
@@ -13,6 +13,7 @@ against Blender data-blocks.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Iterable
 
 from .uv import (
@@ -27,6 +28,7 @@ MATERIAL_CHANNELS = (
     "ROUGHNESS",
     "METALLIC",
     "NORMAL",
+    "AO",
     "EMISSION",
     "ALPHA",
 )
@@ -43,6 +45,7 @@ CHANNEL_LABELS = {
     "ROUGHNESS": "Roughness",
     "METALLIC": "Metallic",
     "NORMAL": "Normal",
+    "AO": "Ambient Occlusion",
     "EMISSION": "Emission",
     "ALPHA": "Alpha",
 }
@@ -63,6 +66,7 @@ _DATA_INTERPRETATION = {
     "ROUGHNESS": "SCALAR_DATA",
     "METALLIC": "SCALAR_DATA",
     "NORMAL": "TANGENT_NORMAL_DATA",
+    "AO": "SCALAR_DATA",
     "EMISSION": "COLOR",
     "ALPHA": "ALPHA_DATA",
 }
@@ -103,6 +107,8 @@ class MaterialChannelAnalysis:
     normal_space: str | None
     normal_convention: str | None
     normal_path: str | None
+    constant_value: float | None
+    value_inverted: bool
     issues: tuple[MaterialAnalysisIssue, ...]
 
     @property
@@ -144,6 +150,9 @@ def _node_type(node) -> str:
         "ShaderNodeTexCoord": "TEX_COORD",
         "ShaderNodeNormalMap": "NORMAL_MAP",
         "ShaderNodeBump": "BUMP",
+        "ShaderNodeAmbientOcclusion": "AMBIENT_OCCLUSION",
+        "ShaderNodeBsdfTransparent": "BSDF_TRANSPARENT",
+        "ShaderNodeMixShader": "MIX_SHADER",
     }.get(str(getattr(node, "bl_idname", "")), "")
 
 
@@ -202,6 +211,7 @@ def _base_record(
     channel: str,
     issues: tuple[MaterialAnalysisIssue, ...],
     connection_path: tuple[str, ...] = (),
+    constant_value: float | None = None,
 ) -> MaterialChannelAnalysis:
     return MaterialChannelAnalysis(
         object_name=object_name,
@@ -225,8 +235,19 @@ def _base_record(
         normal_space=None,
         normal_convention=None,
         normal_path=None,
+        constant_value=constant_value,
+        value_inverted=False,
         issues=issues,
     )
+
+
+def _safe_scalar_default(socket) -> float | None:
+    """Return a finite normalized scalar socket default, when representable."""
+    try:
+        value = float(getattr(socket, "default_value"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return value if isfinite(value) and 0.0 <= value <= 1.0 else None
 
 
 def _default_uv_layer(obj) -> str | None:
@@ -333,6 +354,7 @@ def _analyze_image_source(
     connection_path: tuple[str, ...],
     normal_node=None,
     normal_path: str | None = None,
+    value_inverted: bool = False,
 ) -> MaterialChannelAnalysis:
     object_name = str(getattr(obj, "name", "<unnamed>"))
     issues: list[MaterialAnalysisIssue] = []
@@ -452,7 +474,7 @@ def _analyze_image_source(
     # Alpha sockets carry data independently of RGB color transforms. RGB
     # masks and normal maps, however, must be explicitly marked as data.
     if source_output == "Color":
-        expects_data = channel in {"ROUGHNESS", "METALLIC", "NORMAL", "ALPHA"}
+        expects_data = channel in {"ROUGHNESS", "METALLIC", "NORMAL", "AO", "ALPHA"}
         if is_data is not None and is_data != expects_data:
             expected = "Non-Color" if expects_data else "color"
             issues.append(_issue(
@@ -567,14 +589,23 @@ def _analyze_image_source(
         normal_space=normal_space,
         normal_convention=normal_convention,
         normal_path=normal_path,
+        constant_value=None,
+        value_inverted=bool(value_inverted),
         issues=tuple(issues),
     )
 
 
 def _material_principled(material, object_name: str):
+    """Resolve a direct Principled surface or the supported simple alpha mix.
+
+    The optional alpha-source tuple is ``(image_node, image_socket, path,
+    inverted)``.  A Mix Shader factor is opacity when Transparent is its first
+    shader input; it is transparency (and therefore inverted) when Principled
+    is first.
+    """
     material_name = str(getattr(material, "name", "<unnamed>"))
     if not bool(getattr(material, "use_nodes", False)) or getattr(material, "node_tree", None) is None:
-        return None, (), _issue(
+        return None, (), None, _issue(
             severity="ERROR",
             code="NODES_DISABLED",
             message="Material does not use shader nodes.",
@@ -588,7 +619,7 @@ def _material_principled(material, object_name: str):
         node for node in outputs if bool(getattr(node, "is_active_output", True))
     )
     if len(active_outputs) != 1:
-        return None, (), _issue(
+        return None, (), None, _issue(
             severity="ERROR",
             code="MATERIAL_OUTPUT_UNRESOLVED",
             message="Material must have exactly one active Material Output node.",
@@ -600,7 +631,7 @@ def _material_principled(material, object_name: str):
     surface = _find_socket(getattr(output, "inputs", ()), ("Surface",))
     links = _active_links(surface)
     if len(links) != 1:
-        return None, (), _issue(
+        return None, (), None, _issue(
             severity="ERROR",
             code="SURFACE_PATH_UNRESOLVED",
             message="Material Output Surface must have one direct Principled BSDF link.",
@@ -609,21 +640,166 @@ def _material_principled(material, object_name: str):
             channel=None,
         )
     link = links[0]
-    principled = getattr(link, "from_node", None)
-    if _node_type(principled) != "BSDF_PRINCIPLED" or bool(getattr(principled, "mute", False)):
-        return None, (), _issue(
+    surface_node = getattr(link, "from_node", None)
+    surface_socket = getattr(link, "from_socket", None)
+    if (
+        _node_type(surface_node) == "BSDF_PRINCIPLED"
+        and not bool(getattr(surface_node, "mute", False))
+    ):
+        path = (
+            f"{_node_name(surface_node)}.{_socket_name(surface_socket) or 'BSDF'} "
+            f"-> {_node_name(output)}.Surface",
+        )
+        return surface_node, path, None, None
+
+    if (
+        _node_type(surface_node) != "MIX_SHADER"
+        or _socket_name(surface_socket) != "Shader"
+        or bool(getattr(surface_node, "mute", False))
+    ):
+        return None, (), None, _issue(
             severity="ERROR",
             code="PRINCIPLED_PATH_UNSUPPORTED",
-            message="Active Material Output must be linked directly from Principled BSDF.",
+            message=(
+                "Active Material Output must use a direct Principled BSDF or a "
+                "simple Image Texture-driven Transparent/Principled Mix Shader."
+            ),
             object_name=object_name,
             material_name=material_name,
             channel=None,
         )
-    path = (
-        f"{_node_name(principled)}.{_socket_name(getattr(link, 'from_socket', None)) or 'BSDF'} "
-        f"-> {_node_name(output)}.Surface",
+
+    mix_inputs = tuple(getattr(surface_node, "inputs", ()))
+    factor = _find_socket(mix_inputs, ("Fac", "Factor"))
+    factor_links = _active_links(factor)
+    shader_sockets = tuple(
+        socket for socket in mix_inputs if _socket_name(socket) == "Shader"
     )
-    return principled, path, None
+    shader_links = tuple(_active_links(socket) for socket in shader_sockets)
+    if (
+        len(factor_links) != 1
+        or len(shader_sockets) != 2
+        or any(len(items) != 1 for items in shader_links)
+    ):
+        return None, (), None, _issue(
+            severity="ERROR",
+            code="TRANSPARENCY_CHAIN_UNSUPPORTED",
+            message=(
+                "The simple transparency chain needs one Image Texture factor "
+                "and exactly one Transparent plus one Principled shader."
+            ),
+            object_name=object_name,
+            material_name=material_name,
+            channel="ALPHA",
+        )
+
+    factor_link = factor_links[0]
+    image_node = getattr(factor_link, "from_node", None)
+    image_socket = getattr(factor_link, "from_socket", None)
+    if (
+        _node_type(image_node) != "TEX_IMAGE"
+        or _socket_name(image_socket) not in {"Color", "Alpha"}
+    ):
+        return None, (), None, _issue(
+            severity="ERROR",
+            code="TRANSPARENCY_FACTOR_UNSUPPORTED",
+            message="Mix Shader transparency must be driven directly by Image Texture Color or Alpha.",
+            object_name=object_name,
+            material_name=material_name,
+            channel="ALPHA",
+        )
+
+    shader_nodes = tuple(getattr(items[0], "from_node", None) for items in shader_links)
+    shader_types = tuple(_node_type(node) for node in shader_nodes)
+    if sorted(shader_types) != ["BSDF_PRINCIPLED", "BSDF_TRANSPARENT"] or any(
+        bool(getattr(node, "mute", False)) for node in shader_nodes
+    ):
+        return None, (), None, _issue(
+            severity="ERROR",
+            code="TRANSPARENCY_SHADER_UNSUPPORTED",
+            message="Mix Shader transparency must combine exactly one Principled and one Transparent BSDF.",
+            object_name=object_name,
+            material_name=material_name,
+            channel="ALPHA",
+        )
+
+    principled_index = shader_types.index("BSDF_PRINCIPLED")
+    principled = shader_nodes[principled_index]
+    principled_link = shader_links[principled_index][0]
+    surface_path = (
+        f"{_node_name(principled)}.{_socket_name(getattr(principled_link, 'from_socket', None)) or 'BSDF'} "
+        f"-> {_node_name(surface_node)}.Shader",
+        f"{_node_name(surface_node)}.Shader -> {_node_name(output)}.Surface",
+    )
+    alpha_path = (
+        f"{_node_name(image_node)}.{_socket_name(image_socket)} -> "
+        f"{_node_name(surface_node)}.Fac",
+    ) + surface_path
+    return principled, surface_path, (
+        image_node,
+        image_socket,
+        alpha_path,
+        principled_index == 0,
+    ), None
+
+
+def _analyze_ao_source(obj, material, material_slot: int) -> MaterialChannelAnalysis:
+    """Recognize only a deliberate Image Texture -> AO Color connection."""
+    object_name = str(getattr(obj, "name", "<unnamed>"))
+    material_name = str(getattr(material, "name", "<unnamed>"))
+    nodes = tuple(getattr(getattr(material, "node_tree", None), "nodes", ()))
+    candidates = []
+    for ao_node in nodes:
+        if _node_type(ao_node) != "AMBIENT_OCCLUSION" or bool(getattr(ao_node, "mute", False)):
+            continue
+        color_socket = _find_socket(getattr(ao_node, "inputs", ()), ("Color",))
+        links = _active_links(color_socket)
+        if len(links) != 1:
+            continue
+        source_link = links[0]
+        image_node = getattr(source_link, "from_node", None)
+        image_socket = getattr(source_link, "from_socket", None)
+        if _node_type(image_node) != "TEX_IMAGE":
+            continue
+        candidates.append((ao_node, image_node, image_socket))
+
+    if len(candidates) != 1:
+        code = "AO_SOURCE_MISSING" if not candidates else "AO_SOURCE_AMBIGUOUS"
+        message = (
+            "Ambient Occlusion requires a deliberate Image Texture connection to an Ambient Occlusion node Color input."
+            if not candidates
+            else "Multiple Image Textures are deliberately connected to Ambient Occlusion nodes; the AO source is ambiguous."
+        )
+        return _base_record(
+            object_name=object_name,
+            material_slot=material_slot,
+            material_name=material_name,
+            channel="AO",
+            constant_value=1.0 if not candidates else None,
+            issues=(_issue(
+                severity="ERROR",
+                code=code,
+                message=message,
+                object_name=object_name,
+                material_name=material_name,
+                channel="AO",
+            ),),
+        )
+
+    ao_node, image_node, image_socket = candidates[0]
+    path = (
+        f"{_node_name(image_node)}.{_socket_name(image_socket)} -> "
+        f"{_node_name(ao_node)}.Color",
+    )
+    return _analyze_image_source(
+        obj,
+        material_slot=material_slot,
+        material_name=material_name,
+        channel="AO",
+        image_node=image_node,
+        source_socket=image_socket,
+        connection_path=path,
+    )
 
 
 def _normal_issue(
@@ -669,6 +845,67 @@ def _normal_map_image_source(normal_node, *, object_name: str, material_name: st
         f"{_node_name(normal_node)}.Color",
     )
     return image_node, image_socket, path, None
+
+
+def _resolve_floating_normal_image_source(material, *, object_name: str):
+    """Resolve an intentionally marked floating Normal source.
+
+    Connected Principled paths are handled first by the existing hierarchy.
+    For floating markers, a Normal Map outranks a pass-through Bump Normal
+    input. Multiple candidates at the winning priority remain ambiguous.
+    """
+    material_name = str(getattr(material, "name", "<unnamed>"))
+    nodes = tuple(getattr(getattr(material, "node_tree", None), "nodes", ()))
+    normal_map_candidates = []
+    bump_candidates = []
+    for node in nodes:
+        node_type = _node_type(node)
+        if node_type == "NORMAL_MAP":
+            image_node, image_socket, path, issue = _normal_map_image_source(
+                node,
+                object_name=object_name,
+                material_name=material_name,
+            )
+            if issue is None:
+                normal_map_candidates.append(
+                    (image_node, image_socket, node, "FLOATING_NORMAL_MAP", path)
+                )
+            continue
+        if node_type != "BUMP" or bool(getattr(node, "mute", False)):
+            continue
+        height_socket = _find_socket(getattr(node, "inputs", ()), ("Height",))
+        normal_socket = _find_socket(getattr(node, "inputs", ()), ("Normal",))
+        if _active_links(height_socket):
+            continue
+        normal_links = _active_links(normal_socket)
+        if len(normal_links) != 1:
+            continue
+        link = normal_links[0]
+        image_node = getattr(link, "from_node", None)
+        image_socket = getattr(link, "from_socket", None)
+        if _node_type(image_node) != "TEX_IMAGE":
+            continue
+        path = (
+            f"{_node_name(image_node)}.{_socket_name(image_socket)} -> "
+            f"{_node_name(node)}.Normal",
+        )
+        bump_candidates.append(
+            (image_node, image_socket, None, "FLOATING_IMAGE_VIA_BUMP", path)
+        )
+
+    candidates = normal_map_candidates or bump_candidates
+    if len(candidates) > 1:
+        marker = "Normal Map" if normal_map_candidates else "Bump"
+        return None, _normal_issue(
+            code="FLOATING_NORMAL_SOURCE_AMBIGUOUS",
+            message=(
+                f"Multiple floating image-backed {marker} Normal sources were found; "
+                "keep exactly one at the selected priority."
+            ),
+            object_name=object_name,
+            material_name=material_name,
+        )
+    return (candidates[0], None) if candidates else (None, None)
 
 
 def _resolve_normal_image_source(
@@ -837,6 +1074,11 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
                 material_slot=material_slot,
                 material_name=None,
                 channel=channel,
+                constant_value={
+                    "AO": 1.0,
+                    "ROUGHNESS": 1.0,
+                    "METALLIC": 0.0,
+                }.get(channel),
                 issues=(MaterialAnalysisIssue(
                     issue.severity, issue.code, issue.message,
                     object_name, None, channel,
@@ -845,10 +1087,13 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
             for channel in MATERIAL_CHANNELS
         )
 
-    principled, surface_path, common_issue = _material_principled(material, object_name)
+    principled, surface_path, alpha_chain, common_issue = _material_principled(
+        material, object_name
+    )
     if common_issue is not None:
+        ao_record = _analyze_ao_source(obj, material, material_slot)
         return tuple(
-            _base_record(
+            ao_record if channel == "AO" else _base_record(
                 object_name=object_name,
                 material_slot=material_slot,
                 material_name=material_name,
@@ -863,6 +1108,9 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
 
     records = []
     for channel in MATERIAL_CHANNELS:
+        if channel == "AO":
+            records.append(_analyze_ao_source(obj, material, material_slot))
+            continue
         principled_socket = _find_socket(
             getattr(principled, "inputs", ()), _CHANNEL_SOCKET_NAMES[channel]
         )
@@ -885,6 +1133,53 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
                 connection_path=surface_path,
             ))
             continue
+        if channel == "ALPHA" and not links and alpha_chain is not None:
+            image_node, source_socket, channel_path, value_inverted = alpha_chain
+            records.append(_analyze_image_source(
+                obj,
+                material_slot=material_slot,
+                material_name=material_name,
+                channel=channel,
+                image_node=image_node,
+                source_socket=source_socket,
+                connection_path=channel_path,
+                value_inverted=value_inverted,
+            ))
+            continue
+        if channel == "NORMAL" and not links:
+            floating_source, floating_issue = _resolve_floating_normal_image_source(
+                material,
+                object_name=object_name,
+            )
+            if floating_issue is not None:
+                records.append(_base_record(
+                    object_name=object_name,
+                    material_slot=material_slot,
+                    material_name=material_name,
+                    channel=channel,
+                    issues=(floating_issue,),
+                ))
+                continue
+            if floating_source is not None:
+                (
+                    image_node,
+                    source_socket,
+                    normal_node,
+                    normal_path,
+                    channel_path,
+                ) = floating_source
+                records.append(_analyze_image_source(
+                    obj,
+                    material_slot=material_slot,
+                    material_name=material_name,
+                    channel=channel,
+                    image_node=image_node,
+                    source_socket=source_socket,
+                    connection_path=channel_path,
+                    normal_node=normal_node,
+                    normal_path=normal_path,
+                ))
+                continue
         if len(links) != 1:
             code = "CONSTANT_INPUT_UNSUPPORTED" if not links else "AMBIGUOUS_CHANNEL_PATH"
             message = (
@@ -907,6 +1202,11 @@ def analyze_material_slot(obj, material, material_slot: int = 0):
                 channel=channel,
                 issues=(issue,),
                 connection_path=surface_path,
+                constant_value=(
+                    _safe_scalar_default(principled_socket)
+                    if not links and channel in {"ROUGHNESS", "METALLIC"}
+                    else None
+                ),
             ))
             continue
 

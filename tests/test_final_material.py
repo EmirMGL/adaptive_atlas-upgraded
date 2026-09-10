@@ -86,8 +86,9 @@ _NODE_SOCKETS = {
     "ShaderNodeUVMap": ((), ("UV",)),
     "ShaderNodeTexImage": (("Vector",), ("Color", "Alpha")),
     "ShaderNodeNormalMap": (("Strength", "Color"), ("Normal",)),
+    "ShaderNodeAmbientOcclusion": (("Color", "Distance", "Normal"), ("Color", "AO")),
     "ShaderNodeBsdfPrincipled": (
-        ("Base Color", "Roughness", "Metallic", "Normal"),
+        ("Base Color", "Roughness", "Metallic", "Normal", "Emission Color", "Alpha"),
         ("BSDF",),
     ),
     "ShaderNodeOutputMaterial": (("Surface",), ()),
@@ -97,6 +98,7 @@ _NODE_TYPES = {
     "ShaderNodeUVMap": "UVMAP",
     "ShaderNodeTexImage": "TEX_IMAGE",
     "ShaderNodeNormalMap": "NORMAL_MAP",
+    "ShaderNodeAmbientOcclusion": "AMBIENT_OCCLUSION",
     "ShaderNodeBsdfPrincipled": "BSDF_PRINCIPLED",
     "ShaderNodeOutputMaterial": "OUTPUT_MATERIAL",
 }
@@ -161,6 +163,7 @@ class _FakeMaterial(dict):
         self.name = name
         self.use_nodes = False
         self.use_fake_user = False
+        self.surface_render_method = "DITHERED"
         self.node_tree = _FakeNodeTree()
         self.remapped_to = None
 
@@ -206,6 +209,105 @@ def _node(material, node_type):
 
 
 class FinalAtlasMaterialTests(unittest.TestCase):
+    def test_texture_nodes_are_arranged_in_requested_vertical_order(self):
+        project = _project(
+            output_ao=True,
+            output_emission=True,
+            output_alpha=True,
+        )
+        channels = (
+            "BASE_COLOR", "ROUGHNESS", "METALLIC", "NORMAL",
+            "AO", "EMISSION", "ALPHA",
+        )
+        images, _plan = _generated_images(project, *channels)
+
+        result = create_final_atlas_material(project, images, _FakeMaterials())
+
+        self.assertTrue(result.success, result.message)
+        textures = {
+            node.name: node.location[1]
+            for node in result.material.node_tree.nodes
+            if node.type == "TEX_IMAGE"
+        }
+        self.assertEqual(
+            (
+                "Atlas AO Image",
+                "Adaptive Atlas Base Color",
+                "Adaptive Atlas Metallic",
+                "Adaptive Atlas Roughness",
+                "Adaptive Atlas Alpha",
+                "Atlas Normal Image",
+                "Adaptive Atlas Emission",
+            ),
+            tuple(
+                name for name, _y in sorted(
+                    textures.items(), key=lambda item: item[1], reverse=True
+                )
+            ),
+        )
+
+    def test_normal_and_ao_use_the_required_final_material_nodes(self):
+        project = _project(
+            output_base_color=False,
+            output_roughness=False,
+            output_metallic=False,
+            output_normal=True,
+            output_ao=True,
+        )
+        images, _plan = _generated_images(project, "NORMAL", "AO")
+        materials = _FakeMaterials()
+
+        result = create_final_atlas_material(project, images, materials)
+
+        self.assertTrue(result.success, result.message)
+        self.assertEqual(("NORMAL", "AO"), result.connected_channels)
+        principled = _node(result.material, "BSDF_PRINCIPLED")
+        normal_map = _node(result.material, "NORMAL_MAP")
+        ao_node = _node(result.material, "AMBIENT_OCCLUSION")
+        self.assertEqual("Normal Map", normal_map.name)
+        self.assertEqual("Normal Map", normal_map.label)
+        self.assertEqual(
+            "Atlas Normal Image",
+            normal_map.inputs.get("Color").links[0].from_node.name,
+        )
+        self.assertIs(
+            normal_map,
+            principled.inputs.get("Normal").links[0].from_node,
+        )
+        self.assertEqual(
+            "Atlas AO Image",
+            ao_node.inputs.get("Color").links[0].from_node.name,
+        )
+        self.assertFalse(ao_node.outputs.get("Color").links)
+        self.assertFalse(ao_node.outputs.get("AO").links)
+
+    def test_emission_and_alpha_connect_and_use_dithered_transparency(self):
+        project = _project(
+            output_base_color=False,
+            output_roughness=False,
+            output_metallic=False,
+            output_normal=False,
+            output_emission=True,
+            output_alpha=True,
+        )
+        images, _plan = _generated_images(project, "EMISSION", "ALPHA")
+        materials = _FakeMaterials()
+
+        result = create_final_atlas_material(project, images, materials)
+
+        self.assertTrue(result.success, result.message)
+        self.assertEqual(("EMISSION", "ALPHA"), result.connected_channels)
+        self.assertEqual("DITHERED", result.material.surface_render_method)
+        principled = _node(result.material, "BSDF_PRINCIPLED")
+        self.assertEqual(
+            "Adaptive Atlas Emission",
+            principled.inputs.get("Emission Color").links[0].from_node.name,
+        )
+        self.assertEqual(
+            "Adaptive Atlas Alpha",
+            principled.inputs.get("Alpha").links[0].from_node.name,
+        )
+
     def test_plan_uses_only_exact_current_generated_channel_destinations(self):
         project = _project()
         images, _plan = _generated_images(project, "BASE_COLOR", "NORMAL")
@@ -283,7 +385,7 @@ class FinalAtlasMaterialTests(unittest.TestCase):
             principled.inputs.get("Normal").links[0].from_node,
         )
         self.assertEqual(
-            "Adaptive Atlas Normal",
+            "Atlas Normal Image",
             normal_map.inputs.get("Color").links[0].from_node.name,
         )
 

@@ -342,9 +342,9 @@ def _cleanup_staging(
         except (ReferenceError, RuntimeError, TypeError, ValueError):
             pass
     for mesh in reversed(created_meshes):
-        if int(getattr(mesh, "users", 0)) != 0:
-            continue
         try:
+            if int(getattr(mesh, "users", 0)) != 0:
+                continue
             meshes.remove(mesh)
         except (ReferenceError, RuntimeError, TypeError, ValueError):
             pass

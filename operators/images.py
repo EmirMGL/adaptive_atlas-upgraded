@@ -12,6 +12,7 @@ from ..core.baking import (
     format_missing_texture_sources,
     generate_atlas_textures,
     inspect_selected_texture_transfers,
+    preflight_orm_sources,
     save_generated_map,
     save_generated_maps,
     unsaved_generated_channels,
@@ -20,6 +21,7 @@ from ..core.baking import (
 from ..core.images import (
     CHANNEL_DEFINITIONS,
     CHANNEL_PROPERTY_BY_ID,
+    ORM_SOURCE_CHANNELS,
     PACKED_MAP_PROPERTY_BY_ID,
     create_destination_images,
 )
@@ -37,14 +39,13 @@ _OUTPUT_ITEMS = tuple(
 
 def _enabled_transfer_channels(project) -> tuple[str, ...]:
     return tuple(
-        channel
-        for channel, property_name in (
-            ("BASE_COLOR", "output_base_color"),
-            ("ROUGHNESS", "output_roughness"),
-            ("METALLIC", "output_metallic"),
-            ("NORMAL", "output_normal"),
+        definition.channel
+        for definition in CHANNEL_DEFINITIONS
+        if bool(getattr(project, definition.property_name, False))
+        or (
+            bool(getattr(project, "packed_orm", False))
+            and definition.channel in ORM_SOURCE_CHANNELS
         )
-        if bool(getattr(project, property_name, False))
     )
 
 
@@ -57,6 +58,24 @@ def _combined_missing_sources(preflights) -> tuple:
         ),
         key=lambda issue: (issue.channel, issue.object_name, issue.reason),
     ))
+
+
+def _confirmation_missing_sources(project, missing_sources) -> tuple:
+    standalone = {
+        definition.channel
+        for definition in CHANNEL_DEFINITIONS
+        if bool(getattr(project, definition.property_name, False))
+    }
+    return tuple(issue for issue in missing_sources if issue.channel in standalone)
+
+
+def _bounded_missing_details(missing_sources, limit: int = 12) -> str:
+    visible = tuple(missing_sources[:limit])
+    lines = [issue.display_message for issue in visible]
+    hidden = len(missing_sources) - len(visible)
+    if hidden:
+        lines.append(f"… {hidden} additional combination(s) not shown.")
+    return "\n".join(lines)
 
 
 class ADAPTIVEATLAS_OT_set_output_enabled(bpy.types.Operator):
@@ -132,8 +151,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
     bl_idname = "adaptive_atlas.generate_atlas_textures"
     bl_label = "Generate Atlas Textures"
     bl_description = (
-        "Transfer compatible Base Color, Roughness, Metallic, and tangent-space Normal Image Textures into "
-        "their exact owned Atlas regions"
+        "Transfer enabled image-backed channels into exact owned regions and optionally pack ORM"
     )
     bl_options = {"REGISTER"}
 
@@ -195,7 +213,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if not channels:
             self.report(
                 {"ERROR"},
-                "Enable the Base Color, Roughness, Metallic, and/or Normal Output Map before generating Atlas textures.",
+                "Enable at least one Output Map or the ORM Packed Map before generating Atlas textures.",
             )
             return {"CANCELLED"}
         try:
@@ -204,7 +222,12 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                 objects,
                 channels,
             )
-            missing_sources = _combined_missing_sources(preflights)
+            all_missing_sources = _combined_missing_sources(preflights)
+            if bool(getattr(project, "packed_orm", False)):
+                preflight_orm_sources(project, preflights)
+            missing_sources = _confirmation_missing_sources(
+                project, all_missing_sources
+            )
             unsaved = unsaved_generated_channels(
                 project,
                 bpy.data.images,
@@ -220,9 +243,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
             (issue.channel, issue.object_name, issue.reason)
             for issue in missing_sources
         ))
-        self.missing_source_details = "\n".join(
-            issue.display_message for issue in missing_sources
-        )
+        self.missing_source_details = _bounded_missing_details(missing_sources)
         self.confirmed_unsaved_signature = json.dumps(unsaved)
         self.unsaved_image_details = "\n".join(unsaved)
         return context.window_manager.invoke_props_dialog(
@@ -262,7 +283,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if not channels:
             self.report(
                 {"ERROR"},
-                "Enable the Base Color, Roughness, Metallic, and/or Normal Output Map before generating Atlas textures.",
+                "Enable at least one Output Map or the ORM Packed Map before generating Atlas textures.",
             )
             return {"CANCELLED"}
         try:
@@ -271,7 +292,12 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                 objects,
                 channels,
             )
-            missing_sources = _combined_missing_sources(preflights)
+            all_missing_sources = _combined_missing_sources(preflights)
+            if bool(getattr(project, "packed_orm", False)):
+                preflight_orm_sources(project, preflights)
+            missing_sources = _confirmation_missing_sources(
+                project, all_missing_sources
+            )
             confirmed_signature = tuple(
                 tuple(item)
                 for item in json.loads(self.confirmed_missing_signature or "[]")
@@ -371,7 +397,7 @@ class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
     )
     bl_options = {"REGISTER"}
 
-    output_id: EnumProperty(name="Output Map", items=_OUTPUT_ITEMS[:-1])
+    output_id: EnumProperty(name="Output Map", items=_OUTPUT_ITEMS)
     confirmed_overwrite: BoolProperty(
         name="Confirm Overwrite",
         default=False,

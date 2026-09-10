@@ -10,11 +10,11 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 
 
 class TextureOutputMilestoneTests(unittest.TestCase):
-    def test_version_changes_to_063_without_project_schema_change(self):
+    def test_current_version_preserves_063_project_schema(self):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.6.3", manifest["version"])
+        self.assertEqual("0.7.2", manifest["version"])
         tree = ast.parse((REPOSITORY / "properties.py").read_text(encoding="utf-8"))
         schema_value = next(
             node.value.value
@@ -29,7 +29,7 @@ class TextureOutputMilestoneTests(unittest.TestCase):
         )
         self.assertEqual(5, schema_value)
 
-    def test_scope_contains_output_management_but_not_later_channels(self):
+    def test_output_management_remains_available_for_secondary_and_packed_maps(self):
         properties = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         baking = (REPOSITORY / "core" / "baking.py").read_text(encoding="utf-8")
@@ -40,9 +40,9 @@ class TextureOutputMilestoneTests(unittest.TestCase):
         self.assertIn("unsaved_generated_channels", baking)
         self.assertIn("confirmed_overwrite", operators)
         self.assertIn("Unsaved generated Atlas images", operators)
-        self.assertNotIn("def generate_orm", baking)
-        self.assertNotIn("def generate_emission", baking)
-        self.assertNotIn("def generate_alpha", baking)
+        self.assertIn("def compose_orm_atlas", baking)
+        self.assertIn("def generate_emission_atlas", baking)
+        self.assertIn("def generate_alpha_atlas", baking)
 
     def test_acceptance_helper_is_self_contained_and_separates_manual_checks(self):
         helper_path = REPOSITORY / "scripts" / "blender_acceptance_0_6_3.py"

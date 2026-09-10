@@ -14,7 +14,7 @@ class RoughnessMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.6.3", manifest["version"])
+        self.assertEqual("0.7.2", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -41,23 +41,23 @@ class RoughnessMilestoneTests(unittest.TestCase):
         self.assertIn("generate_atlas_textures", source)
         self.assertIn('"METALLIC": TransferChannelDefinition', source)
         self.assertIn('"NORMAL": TransferChannelDefinition', source)
-        self.assertNotIn('"AO": TransferChannelDefinition', source)
+        self.assertIn('"AO": TransferChannelDefinition', source)
         self.assertNotIn("bpy.ops.object.bake", source)
 
-    def test_operator_generates_enabled_supported_maps_and_keeps_later_outputs_absent(self):
+    def test_operator_generates_enabled_supported_maps_with_later_outputs(self):
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("generate_atlas_textures", operators)
         self.assertIn("inspect_selected_texture_transfers", operators)
-        self.assertIn("output_roughness", operators)
+        self.assertIn("definition.property_name", operators)
         self.assertIn("Missing Texture Sources", operators)
-        self.assertIn("or project.output_roughness", ui)
+        self.assertIn("definition.property_name", ui)
         self.assertIn('text="Save Generated Maps"', ui)
         self.assertIn('"adaptive_atlas.save_generated_map"', ui)
         self.assertIn("save_generated_maps", operators)
         self.assertIn("save_generated_map", operators)
-        self.assertNotIn('text="PACKED MAPS"', ui)
-        self.assertNotIn('text="ORM"', ui)
+        self.assertIn('text="PACKED MAPS"', ui)
+        self.assertIn('orm_control.output_id = "ORM"', ui)
         self.assertNotIn("save_roughness_atlas", operators)
 
     def test_blender_helper_is_self_contained_and_separates_manual_checks(self):
