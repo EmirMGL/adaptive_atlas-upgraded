@@ -28,6 +28,7 @@ from ..core.images import (
 from ..core.final_material import create_final_atlas_material
 from ..editor.analysis import validate_atlas_project
 from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
+from ..editor.preflight import PREFLIGHT_CATEGORIES, run_complete_preflight
 from ..properties import migrate_project_schema
 
 
@@ -76,6 +77,26 @@ def _bounded_missing_details(missing_sources, limit: int = 12) -> str:
     if hidden:
         lines.append(f"… {hidden} additional combination(s) not shown.")
     return "\n".join(lines)
+
+
+def _complete_preflight(scene, *, phase="GENERATION", output_ids=None):
+    return run_complete_preflight(
+        scene,
+        bpy.data.images,
+        phase=phase,
+        output_ids=output_ids,
+        resolve_path=bpy.path.abspath,
+    )
+
+
+def _report_preflight_failure(operator, report) -> None:
+    details = " | ".join(
+        issue.display_message for issue in report.errors
+    )
+    operator.report(
+        {"ERROR"},
+        report.summary + (f" {details}" if details else ""),
+    )
 
 
 class ADAPTIVEATLAS_OT_set_output_enabled(bpy.types.Operator):
@@ -175,6 +196,11 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         default="",
         options={"HIDDEN", "SKIP_SAVE"},
     )
+    complete_preflight_details: StringProperty(
+        name="Complete Preflight Details",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
 
     def _validated_scope(self, context):
         migrated, message = migrate_project_schema(context.scene)
@@ -186,9 +212,13 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if not project.initialized or not project.region_state_json:
             self.report({"ERROR"}, "Initialize the Atlas layout first.")
             return None
-        validation = validate_atlas_project(context.scene)
-        if not validation.valid:
-            self.report({"ERROR"}, validation.issues[0].message)
+        preflight = _complete_preflight(context.scene)
+        if not preflight.valid:
+            self.complete_preflight_details = json.dumps(tuple(
+                (issue.category, issue.severity, issue.display_message)
+                for issue in preflight.issues
+            ))
+            _report_preflight_failure(self, preflight)
             return None
 
         objects = tuple(
@@ -205,8 +235,16 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         self.missing_source_details = ""
         self.confirmed_unsaved_signature = ""
         self.unsaved_image_details = ""
+        self.complete_preflight_details = ""
         scope = self._validated_scope(context)
         if scope is None:
+            if self.complete_preflight_details:
+                return context.window_manager.invoke_props_dialog(
+                    self,
+                    width=700,
+                    title="Atlas Texture Generation Blocked",
+                    confirm_text="Close",
+                )
             return {"CANCELLED"}
         project, objects = scope
         channels = _enabled_transfer_channels(project)
@@ -257,6 +295,25 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
     def draw(self, context):
         del context
         layout = self.layout
+        if self.complete_preflight_details:
+            layout.label(text="Complete preflight found blocking issues.", icon="ERROR")
+            details = tuple(json.loads(self.complete_preflight_details))
+            for category in PREFLIGHT_CATEGORIES:
+                category_details = tuple(
+                    item for item in details if item[0] == category
+                )
+                if not category_details:
+                    continue
+                box = layout.box()
+                box.label(text=category.title())
+                for _category, severity, message in category_details:
+                    row = box.row()
+                    row.alert = severity == "ERROR"
+                    row.label(
+                        text=message,
+                        icon="ERROR" if severity == "ERROR" else "INFO",
+                    )
+            return
         if self.unsaved_image_details:
             box = layout.box()
             box.label(text="Unsaved generated Atlas images", icon="ERROR")
@@ -275,6 +332,12 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
             box.label(text="Missing regions will use their defined channel backgrounds.")
 
     def execute(self, context):
+        if self.complete_preflight_details:
+            self.report(
+                {"ERROR"},
+                "Texture generation remains cancelled; resolve the Complete Preflight issues and run again.",
+            )
+            return {"CANCELLED"}
         scope = self._validated_scope(context)
         if scope is None:
             return {"CANCELLED"}
@@ -412,6 +475,14 @@ class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
     def invoke(self, context, _event):
         self.confirmed_overwrite = False
         self.overwrite_details = ""
+        preflight = _complete_preflight(
+            context.scene,
+            phase="EXPORT",
+            output_ids=(self.output_id,),
+        )
+        if not preflight.valid:
+            _report_preflight_failure(self, preflight)
+            return {"CANCELLED"}
         project = context.scene.adaptive_atlas
         validation = validate_texture_output(
             project,
@@ -455,6 +526,14 @@ class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
         if not project.initialized or not project.region_state_json:
             self.report({"ERROR"}, "Initialize the Atlas layout first.")
             return {"CANCELLED"}
+        preflight = _complete_preflight(
+            context.scene,
+            phase="EXPORT",
+            output_ids=(self.output_id,),
+        )
+        if not preflight.valid:
+            _report_preflight_failure(self, preflight)
+            return {"CANCELLED"}
         result = save_generated_map(
             project,
             bpy.data.images,
@@ -493,6 +572,10 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
     def invoke(self, context, _event):
         self.confirmed_overwrite = False
         self.overwrite_details = ""
+        preflight = _complete_preflight(context.scene, phase="EXPORT")
+        if not preflight.valid:
+            _report_preflight_failure(self, preflight)
+            return {"CANCELLED"}
         project = context.scene.adaptive_atlas
         validation = validate_texture_output(
             project,
@@ -533,6 +616,10 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
         project = context.scene.adaptive_atlas
         if not project.initialized or not project.region_state_json:
             self.report({"ERROR"}, "Initialize the Atlas layout first.")
+            return {"CANCELLED"}
+        preflight = _complete_preflight(context.scene, phase="EXPORT")
+        if not preflight.valid:
+            _report_preflight_failure(self, preflight)
             return {"CANCELLED"}
         result = save_generated_maps(
             project,
@@ -579,6 +666,94 @@ class ADAPTIVEATLAS_OT_validate_texture_output(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ADAPTIVEATLAS_OT_complete_preflight(bpy.types.Operator):
+    """Display every significant generation-readiness issue in one report."""
+
+    bl_idname = "adaptive_atlas.complete_preflight"
+    bl_label = "Run Complete Preflight"
+    bl_description = (
+        "Validate project, allocation, objects, materials, images, and UVs without changes"
+    )
+    bl_options = {"REGISTER"}
+
+    details: StringProperty(
+        name="Preflight Details",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    passed: BoolProperty(
+        name="Preflight Passed",
+        default=False,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    summary: StringProperty(
+        name="Preflight Summary",
+        default="",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
+    def _inspect(self, context):
+        migrated, message = migrate_project_schema(context.scene)
+        if not migrated:
+            self.passed = False
+            self.summary = message
+            self.details = json.dumps((("PROJECT", "ERROR", message),))
+            return
+        report = _complete_preflight(context.scene)
+        self.passed = report.valid
+        self.summary = report.summary
+        self.details = json.dumps(tuple(
+            (issue.category, issue.severity, issue.display_message)
+            for issue in report.issues
+        ))
+
+    def invoke(self, context, _event):
+        self._inspect(context)
+        return context.window_manager.invoke_props_dialog(
+            self,
+            width=700,
+            title="Adaptive Atlas Complete Preflight",
+            confirm_text="Close",
+        )
+
+    def draw(self, _context):
+        layout = self.layout
+        header = layout.row()
+        header.alert = not self.passed
+        header.label(
+            text=self.summary,
+            icon="CHECKMARK" if self.passed else "ERROR",
+        )
+        details = tuple(json.loads(self.details or "[]"))
+        if not details:
+            layout.label(text="All six preflight categories passed.")
+            return
+        by_category = {
+            category: tuple(item for item in details if item[0] == category)
+            for category in PREFLIGHT_CATEGORIES
+        }
+        for category in PREFLIGHT_CATEGORIES:
+            box = layout.box()
+            box.label(text=category.title())
+            category_details = by_category[category]
+            if not category_details:
+                box.label(text="Passed", icon="CHECKMARK")
+                continue
+            for _category, severity, message in category_details:
+                row = box.row()
+                row.alert = severity == "ERROR"
+                row.label(
+                    text=message,
+                    icon="ERROR" if severity == "ERROR" else "INFO",
+                )
+
+    def execute(self, context):
+        self._inspect(context)
+        level = {"INFO"} if self.passed else {"ERROR"}
+        self.report(level, self.summary)
+        return {"FINISHED"} if self.passed else {"CANCELLED"}
+
+
 IMAGE_OPERATOR_CLASSES = (
     ADAPTIVEATLAS_OT_set_output_enabled,
     ADAPTIVEATLAS_OT_create_destination_images,
@@ -587,4 +762,5 @@ IMAGE_OPERATOR_CLASSES = (
     ADAPTIVEATLAS_OT_save_generated_map,
     ADAPTIVEATLAS_OT_save_generated_maps,
     ADAPTIVEATLAS_OT_validate_texture_output,
+    ADAPTIVEATLAS_OT_complete_preflight,
 )

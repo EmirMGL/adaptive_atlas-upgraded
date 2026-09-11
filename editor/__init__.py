@@ -67,6 +67,12 @@ from .messages import (
     MessageSeverity,
     build_message_center,
 )
+from .preflight import (
+    CompletePreflightIssue,
+    CompletePreflightReport,
+    format_complete_preflight,
+    run_complete_preflight,
+)
 
 __all__ = (
     "BlenderRegionBridge",
@@ -100,8 +106,11 @@ __all__ = (
     "MessageCenterSnapshot",
     "MessageEntry",
     "MessageSeverity",
+    "CompletePreflightIssue",
+    "CompletePreflightReport",
     "begin_atlas_transaction",
     "build_message_center",
+    "format_complete_preflight",
     "capture_atlas_snapshot",
     "clear_all_atlas_histories",
     "clear_atlas_history",
@@ -112,6 +121,7 @@ __all__ = (
     "compute_editor_layout",
     "default_editor_geometry",
     "resize_editor_geometry",
+    "run_complete_preflight",
     "get_editor_state",
     "get_atlas_history",
     "reset_editor_state",

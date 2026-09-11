@@ -1,12 +1,28 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.9.1 adds an incremental production workflow on top of the
-accepted 0.7.2 end-to-end, secondary-channel, and ORM foundation.
+atlases. Version 0.9.2 adds a comprehensive read-only preflight gate on top of
+the accepted 0.9.1 incremental production workflow.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. Rendered baking, geometry AO,
 complex procedural transparency, and joined output meshes remain absent.
+
+## 0.9.2 complete preflight
+
+- **Run Complete Preflight** reports project/output-path, hierarchy/allocation,
+  participating-object, material-path, image/output-state, Source UV, and
+  `AdaptiveAtlasUV` readiness in one deterministic categorized report.
+- Texture generation and generated-map export run the same preflight before
+  expensive work. All blocking issues are collected; invalid state does not
+  partially mutate hierarchy, UVs, images, or materials.
+- Missing supported sources for standalone channels remain explicit,
+  confirmable warnings, preserving the established option to continue with
+  available source data. ORM dependency failures remain blocking.
+- Project schema remains version 5; complete preflight stores no project data
+  and requires no migration.
+- `scripts/blender_acceptance_0_9_2.py` provides focused `[PASS]` / `[FAIL]`
+  coverage plus a short separate manual UI checklist.
 
 ## 0.9.1 incremental production workflow
 

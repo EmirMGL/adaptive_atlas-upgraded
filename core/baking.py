@@ -32,11 +32,10 @@ from .images import (
     mark_destination_saved,
 )
 from .materials import analyze_object_materials
-from .uv import find_uv_layer, uv_layer_coordinates
 from .uv_generation import (
     ADAPTIVE_ATLAS_UV_NAME,
     UVGenerationError,
-    map_uv_coordinates_to_region,
+    validate_object_adaptive_atlas_uv,
 )
 
 
@@ -465,40 +464,10 @@ def _validate_adaptive_atlas_uv(
 ) -> None:
     definition = definition or TRANSFER_CHANNELS["BASE_COLOR"]
     error_type = definition.error_type
-    name = str(getattr(obj, "name", "<unnamed>"))
-    mesh = getattr(obj, "data", None)
-    allocation = obj.adaptive_atlas
-    source_name = str(getattr(allocation, "source_uv_layer", "") or "").strip()
-    source = find_uv_layer(mesh, source_name)
-    target = find_uv_layer(mesh, ADAPTIVE_ATLAS_UV_NAME)
-    if source is None:
-        raise error_type(
-            f"Object '{name}' Source UV layer '{source_name}' is missing."
-        )
-    if target is None:
-        raise error_type(
-            f"Object '{name}' has no {ADAPTIVE_ATLAS_UV_NAME}; generate it first."
-        )
     try:
-        expected = map_uv_coordinates_to_region(
-            uv_layer_coordinates(source),
-            atlas_size=atlas_size,
-            region_x=int(allocation.assigned_x),
-            region_y=int(allocation.assigned_y),
-            region_size=int(allocation.assigned_width),
-        )
-        actual = uv_layer_coordinates(target)
+        validate_object_adaptive_atlas_uv(obj, atlas_size)
     except UVGenerationError as error:
-        raise error_type(f"Object '{name}': {error}") from error
-    if len(actual) != len(expected) or any(
-        not isclose(actual_axis, expected_axis, rel_tol=0.0, abs_tol=1.0e-6)
-        for actual_pair, expected_pair in zip(actual, expected)
-        for actual_axis, expected_axis in zip(actual_pair, expected_pair)
-    ):
-        raise error_type(
-            f"Object '{name}' {ADAPTIVE_ATLAS_UV_NAME} does not match its current "
-            "Source UV and Atlas allocation; regenerate Atlas UVs first."
-        )
+        raise error_type(str(error)) from error
 
 
 def _channel_source_for_object(obj, definition: TransferChannelDefinition):

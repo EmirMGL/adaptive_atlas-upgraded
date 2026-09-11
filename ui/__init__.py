@@ -229,10 +229,9 @@ def _draw_output_configuration(layout, project) -> None:
         icon="FILE_TICK",
     )
     validate_row = box.row()
-    validate_row.enabled = bool(project.initialized and project.region_state_json)
     validate_row.operator(
-        "adaptive_atlas.validate_texture_output",
-        text="Validate Texture Output",
+        "adaptive_atlas.complete_preflight",
+        text="Run Complete Preflight",
         icon="CHECKMARK",
     )
 

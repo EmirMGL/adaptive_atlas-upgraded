@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
+from math import isclose, isfinite
 from typing import Iterable, Sequence
 
 from .uv import (
@@ -257,6 +257,45 @@ def build_object_uv_generation_plan(obj, atlas_size: int) -> ObjectUVGenerationP
         source_layer_name=analysis.source_layer,
         coordinates=mapped,
     )
+
+
+def validate_object_adaptive_atlas_uv(obj, atlas_size: int) -> None:
+    """Verify an existing generated UV layer against canonical source data."""
+    name = str(getattr(obj, "name", "<unnamed>"))
+    mesh = getattr(obj, "data", None)
+    allocation = getattr(obj, "adaptive_atlas", None)
+    if getattr(obj, "type", None) != "MESH" or mesh is None or allocation is None:
+        raise UVGenerationError(f"Object '{name}' is not a participating mesh.")
+    source_name = str(getattr(allocation, "source_uv_layer", "") or "").strip()
+    source = find_uv_layer(mesh, source_name)
+    if source is None:
+        raise UVGenerationError(
+            f"Object '{name}' Source UV layer '{source_name}' is missing."
+        )
+    _validate_target_layer_namespace(mesh, name)
+    target = find_uv_layer(mesh, ADAPTIVE_ATLAS_UV_NAME)
+    if target is None:
+        raise UVGenerationError(
+            f"Object '{name}' has no {ADAPTIVE_ATLAS_UV_NAME}; "
+            "generate it first."
+        )
+    expected = map_uv_coordinates_to_region(
+        uv_layer_coordinates(source),
+        atlas_size=int(atlas_size),
+        region_x=int(getattr(allocation, "assigned_x", -1)),
+        region_y=int(getattr(allocation, "assigned_y", -1)),
+        region_size=int(getattr(allocation, "assigned_width", 0)),
+    )
+    actual = uv_layer_coordinates(target)
+    if len(actual) != len(expected) or any(
+        not isclose(actual_axis, expected_axis, rel_tol=0.0, abs_tol=1.0e-6)
+        for actual_pair, expected_pair in zip(actual, expected)
+        for actual_axis, expected_axis in zip(actual_pair, expected_pair)
+    ):
+        raise UVGenerationError(
+            f"Object '{name}' {ADAPTIVE_ATLAS_UV_NAME} does not match "
+            "its current Source UV and Atlas allocation; regenerate Atlas UVs first."
+        )
 
 
 def _mesh_identity(mesh) -> int:
