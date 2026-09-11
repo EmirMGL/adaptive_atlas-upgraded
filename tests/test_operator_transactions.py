@@ -193,6 +193,63 @@ class OperatorTransactionTests(unittest.TestCase):
             objects[1].adaptive_atlas.assigned_height,
         ))
 
+    def test_incremental_production_operators_preserve_existing_rectangles(self):
+        existing = [
+            _mesh("Existing A", _allocation_data(256)),
+            _mesh("Existing B", _allocation_data(128)),
+        ]
+        scene = SimpleNamespace(objects=list(existing), adaptive_atlas=_project(512))
+        context = SimpleNamespace(scene=scene, selected_objects=[])
+        self.assertTrue(self.module.run_scene_pack(scene)[0])
+        rectangles_before = {
+            obj.name: (
+                obj.adaptive_atlas.assigned_region_id,
+                obj.adaptive_atlas.assigned_x,
+                obj.adaptive_atlas.assigned_y,
+                obj.adaptive_atlas.assigned_width,
+                obj.adaptive_atlas.assigned_height,
+            )
+            for obj in existing
+        }
+
+        lock_all = self.module.ADAPTIVEATLAS_OT_lock_all_existing()
+        self.assertEqual({"FINISHED"}, lock_all.execute(context))
+        self.assertTrue(all(obj.adaptive_atlas.locked for obj in existing))
+        self.assertEqual(
+            rectangles_before,
+            {
+                obj.name: (
+                    obj.adaptive_atlas.assigned_region_id,
+                    obj.adaptive_atlas.assigned_x,
+                    obj.adaptive_atlas.assigned_y,
+                    obj.adaptive_atlas.assigned_width,
+                    obj.adaptive_atlas.assigned_height,
+                )
+                for obj in existing
+            },
+        )
+
+        new_manual = _mesh("New", _allocation_data(64))
+        new_manual.adaptive_atlas.allocation_mode = "MANUAL"
+        scene.objects.append(new_manual)
+        pack_new = self.module.ADAPTIVEATLAS_OT_pack_new_only()
+        self.assertEqual({"FINISHED"}, pack_new.execute(context))
+        self.assertEqual("ALLOCATED", new_manual.adaptive_atlas.allocation_state)
+        self.assertEqual("MANUAL", new_manual.adaptive_atlas.allocation_mode)
+        self.assertEqual(
+            rectangles_before,
+            {
+                obj.name: (
+                    obj.adaptive_atlas.assigned_region_id,
+                    obj.adaptive_atlas.assigned_x,
+                    obj.adaptive_atlas.assigned_y,
+                    obj.adaptive_atlas.assigned_width,
+                    obj.adaptive_atlas.assigned_height,
+                )
+                for obj in existing
+            },
+        )
+
     def test_failed_repack_does_not_commit_partial_rectangles(self):
         locked = _mesh(
             "Locked",

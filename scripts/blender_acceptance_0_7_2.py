@@ -196,7 +196,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="aa_accept_072_") as output_directory:
         try:
             print("\n=== 0.7.0 — CHECKPOINT E: END-TO-END CORE WORKFLOW ===")
-            check("Extension version is 0.7.2", manifest.get("version") == "0.7.2")
+            check("Extension version is 0.9.1", manifest.get("version") == "0.9.1")
             check("Persistent project schema remains 5", properties.PROJECT_DATA_SCHEMA_VERSION == 5)
             scene = bpy.data.scenes.new(f"{PREFIX}_Scene_{token}")
             if live_window is not None:

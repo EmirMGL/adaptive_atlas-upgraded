@@ -439,7 +439,13 @@ def run_scene_pack(
     return result.mutated, result.message
 
 
-def _run_transactional_pack(operator, context, *, pack_all: bool):
+def _run_transactional_pack(
+    operator,
+    context,
+    *,
+    pack_all: bool,
+    history_label: str | None = None,
+):
     from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
 
     before = begin_atlas_transaction(context.scene)
@@ -456,7 +462,7 @@ def _run_transactional_pack(operator, context, *, pack_all: bool):
     if result.mutated:
         commit_atlas_transaction(
             context.scene,
-            "Pack All" if pack_all else "Pack",
+            history_label or ("Pack All" if pack_all else "Pack"),
             before,
         )
         return {"FINISHED"}
@@ -477,6 +483,24 @@ def _selected_participating_objects(context) -> list:
         for obj in _selected_mesh_objects(context)
         if obj.adaptive_atlas.enabled
     ]
+
+
+def _existing_allocated_objects(scene) -> tuple:
+    """Return the canonical live set protected by production workflow actions."""
+    return tuple(
+        obj
+        for obj in _participating_mesh_objects(scene)
+        if obj.adaptive_atlas.allocation_state == "ALLOCATED"
+    )
+
+
+def _new_unallocated_objects(scene) -> tuple:
+    """Return participating meshes that do not yet own an Atlas leaf."""
+    return tuple(
+        obj
+        for obj in _participating_mesh_objects(scene)
+        if obj.adaptive_atlas.allocation_state != "ALLOCATED"
+    )
 
 
 def clear_assignment_metadata(
@@ -1106,10 +1130,74 @@ class ADAPTIVEATLAS_OT_repack_unlocked(bpy.types.Operator):
     bl_options = {"REGISTER"}
 
     def execute(self, context):
-        # Compatibility/internal helper: its historical effective scope was all
-        # movable objects. Artist UI uses Pack / Pack All from 0.2.9 onward.
+        # This production action deliberately includes MANUAL allocations while
+        # the canonical backend continues to treat every lock as immutable.
         self.include_manual = True
-        return _run_transactional_pack(self, context, pack_all=True)
+        return _run_transactional_pack(
+            self,
+            context,
+            pack_all=True,
+            history_label="Repack Unlocked",
+        )
+
+
+class ADAPTIVEATLAS_OT_lock_all_existing(bpy.types.Operator):
+    bl_idname = "adaptive_atlas.lock_all_existing"
+    bl_label = "Lock All Existing"
+    bl_description = "Lock every current valid allocation without moving it"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
+
+        existing = _existing_allocated_objects(context.scene)
+        targets = tuple(obj for obj in existing if not obj.adaptive_atlas.locked)
+        if not existing:
+            self.report({"INFO"}, "No existing Atlas allocations to lock.")
+            return {"CANCELLED"}
+        if not targets:
+            self.report({"INFO"}, "All existing Atlas allocations are already locked.")
+            return {"CANCELLED"}
+        before = begin_atlas_transaction(context.scene)
+        success, message = set_objects_locked(context.scene, targets, True)
+        self.report({"INFO"} if success else {"ERROR"}, message)
+        if success:
+            commit_atlas_transaction(context.scene, "Lock All Existing", before)
+        return {"FINISHED"} if success else {"CANCELLED"}
+
+
+class ADAPTIVEATLAS_OT_pack_new_only(bpy.types.Operator):
+    bl_idname = "adaptive_atlas.pack_new_only"
+    bl_label = "Pack New Only"
+    bl_description = (
+        "Allocate only currently unallocated participating meshes while "
+        "preserving every existing allocation exactly"
+    )
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
+
+        new_objects = _new_unallocated_objects(context.scene)
+        if not new_objects:
+            self.report({"INFO"}, "No new unallocated Atlas objects to pack.")
+            return {"CANCELLED"}
+        before = begin_atlas_transaction(context.scene)
+        result = run_scene_pack_result(
+            context.scene,
+            scope_objects=new_objects,
+            # A MANUAL object without an allocation has no placement to
+            # preserve. This opt-in lets Pack New Only give it its first leaf.
+            include_manual=True,
+        )
+        self.report(
+            {"ERROR"} if result.status is PackOperationStatus.ERROR else {"INFO"},
+            result.message,
+        )
+        if result.mutated:
+            commit_atlas_transaction(context.scene, "Pack New Only", before)
+            return {"FINISHED"}
+        return {"CANCELLED"}
 
 
 class ADAPTIVEATLAS_OT_set_allocation_mode(bpy.types.Operator):
@@ -1334,6 +1422,8 @@ ALLOCATION_OPERATOR_CLASSES = (
     ADAPTIVEATLAS_OT_pack_allocations,
     ADAPTIVEATLAS_OT_pack_all,
     ADAPTIVEATLAS_OT_repack_unlocked,
+    ADAPTIVEATLAS_OT_lock_all_existing,
+    ADAPTIVEATLAS_OT_pack_new_only,
     ADAPTIVEATLAS_OT_set_allocation_mode,
     ADAPTIVEATLAS_OT_set_participation,
     ADAPTIVEATLAS_OT_set_batch_resolution,

@@ -16,8 +16,12 @@ from ..core.images import (
     current_generated_destination_issue,
 )
 from ..core.uv import analyze_source_uv
-from ..editor import clear_editor_states
+from ..editor import clear_editor_states, get_editor_state
 from ..operators.canvas import canvas_is_open
+
+
+QUICK_PIE_MENU_ID = "ADAPTIVEATLAS_MT_quick_pie"
+_ADDON_KEYMAPS = []
 
 
 def _draw_setting_operator(layout, *, label: str, setting: str, value: int) -> None:
@@ -393,6 +397,154 @@ class ADAPTIVEATLAS_MT_object_resolution(bpy.types.Menu):
             operator.value = size
 
 
+def _draw_canvas_action(layout, action: str, text: str, icon: str):
+    operator = layout.operator(
+        "adaptive_atlas.canvas_action",
+        text=text,
+        icon=icon,
+    )
+    operator.action = action
+    return operator
+
+
+def _draw_sub_pie(layout, menu_id: str, text: str, icon: str) -> None:
+    operator = layout.operator(
+        "wm.call_menu_pie",
+        text=text,
+        icon=icon,
+    )
+    operator.name = menu_id
+
+
+class ADAPTIVEATLAS_MT_edit_pie(bpy.types.Menu):
+    bl_idname = "ADAPTIVEATLAS_MT_edit_pie"
+    bl_label = "Atlas Editing"
+
+    def draw(self, _context):
+        pie = self.layout.menu_pie()
+        _draw_canvas_action(pie, "ASSIGN", "Assign / Move Active", "UV")
+        _draw_canvas_action(pie, "SPLIT", "Split Region", "ADD")
+        _draw_canvas_action(pie, "MERGE", "Merge Region", "REMOVE")
+        _draw_canvas_action(pie, "FREE", "Free Selected", "X")
+        _draw_canvas_action(pie, "LOCK", "Lock Selected", "LOCKED")
+        _draw_canvas_action(pie, "UNLOCK", "Unlock Selected", "UNLOCKED")
+
+
+class ADAPTIVEATLAS_MT_layout_pie(bpy.types.Menu):
+    bl_idname = "ADAPTIVEATLAS_MT_layout_pie"
+    bl_label = "Atlas Layout"
+
+    def draw(self, context):
+        pie = self.layout.menu_pie()
+        include_manual = bool(get_editor_state(context.scene).include_manual)
+        pack = _draw_canvas_action(
+            pie,
+            "PACK",
+            "Pack Selected",
+            "FILE_REFRESH",
+        )
+        pack.include_manual = include_manual
+        pack_all = _draw_canvas_action(
+            pie,
+            "PACK_ALL",
+            "Pack All",
+            "FILE_REFRESH",
+        )
+        pack_all.include_manual = include_manual
+        pie.operator(
+            "adaptive_atlas.validate",
+            text="Validate Atlas",
+            icon="CHECKMARK",
+        )
+
+
+class ADAPTIVEATLAS_MT_production_pie(bpy.types.Menu):
+    bl_idname = "ADAPTIVEATLAS_MT_production_pie"
+    bl_label = "Production Workflow"
+
+    def draw(self, _context):
+        pie = self.layout.menu_pie()
+        pie.operator(
+            "adaptive_atlas.lock_all_existing",
+            text="Lock All Existing",
+            icon="LOCKED",
+        )
+        pie.operator(
+            "adaptive_atlas.pack_new_only",
+            text="Pack New Only",
+            icon="ADD",
+        )
+        pie.operator(
+            "adaptive_atlas.repack_unlocked",
+            text="Repack Unlocked",
+            icon="FILE_REFRESH",
+        )
+
+
+class ADAPTIVEATLAS_MT_quick_pie(bpy.types.Menu):
+    bl_idname = QUICK_PIE_MENU_ID
+    bl_label = "Adaptive Atlas Quick Pie"
+
+    def draw(self, _context):
+        pie = self.layout.menu_pie()
+        _draw_sub_pie(
+            pie,
+            ADAPTIVEATLAS_MT_edit_pie.bl_idname,
+            "Atlas Editing",
+            "UV",
+        )
+        _draw_sub_pie(
+            pie,
+            ADAPTIVEATLAS_MT_layout_pie.bl_idname,
+            "Atlas Layout",
+            "FILE_REFRESH",
+        )
+        _draw_sub_pie(
+            pie,
+            ADAPTIVEATLAS_MT_production_pie.bl_idname,
+            "Production Workflow",
+            "LOCKED",
+        )
+        pie.operator(
+            "adaptive_atlas.open_canvas",
+            text="Open Atlas Editor",
+            icon="VIEW3D",
+        )
+        undo = pie.operator(
+            "adaptive_atlas.atlas_history",
+            text="Atlas Undo [Alt+E]",
+            icon="LOOP_BACK",
+        )
+        undo.action = "UNDO"
+        redo = pie.operator(
+            "adaptive_atlas.atlas_history",
+            text="Atlas Redo [Alt+R]",
+            icon="LOOP_FORWARDS",
+        )
+        redo.action = "REDO"
+
+
+class ADAPTIVEATLAS_OT_quick_pie(bpy.types.Operator):
+    bl_idname = "adaptive_atlas.quick_pie"
+    bl_label = "Adaptive Atlas Quick Pie"
+    bl_description = "Open the Adaptive Atlas editing and production pie menu"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            context.area is not None
+            and context.area.type == "VIEW_3D"
+            and hasattr(context.scene, "adaptive_atlas")
+        )
+
+    def invoke(self, _context, _event):
+        return bpy.ops.wm.call_menu_pie(
+            "INVOKE_DEFAULT",
+            name=QUICK_PIE_MENU_ID,
+        )
+
+
 class ADAPTIVEATLAS_PT_main(bpy.types.Panel):
     bl_idname = "ADAPTIVEATLAS_PT_main"
     bl_label = "Adaptive Atlas"
@@ -626,16 +778,120 @@ _CLASSES = (
     ADAPTIVEATLAS_MT_default_cell_size,
     ADAPTIVEATLAS_MT_minimum_region_size,
     ADAPTIVEATLAS_MT_object_resolution,
+    ADAPTIVEATLAS_MT_edit_pie,
+    ADAPTIVEATLAS_MT_layout_pie,
+    ADAPTIVEATLAS_MT_production_pie,
+    ADAPTIVEATLAS_MT_quick_pie,
+    ADAPTIVEATLAS_OT_quick_pie,
     ADAPTIVEATLAS_PT_main,
 )
+
+
+def _addon_keyconfig():
+    window_manager = getattr(getattr(bpy, "context", None), "window_manager", None)
+    keyconfigs = getattr(window_manager, "keyconfigs", None)
+    return getattr(keyconfigs, "addon", None)
+
+
+def _is_adaptive_atlas_shortcut(item) -> bool:
+    try:
+        if item.idname == "adaptive_atlas.quick_pie":
+            return True
+        if (
+            item.idname == "wm.call_menu_pie"
+            and getattr(item.properties, "name", "") == QUICK_PIE_MENU_ID
+        ):
+            return True
+        return (
+            item.idname == "adaptive_atlas.atlas_history"
+            and getattr(item.properties, "action", "") in {"UNDO", "REDO"}
+            and item.type in {"E", "R"}
+            and item.alt
+        )
+    except (AttributeError, ReferenceError, RuntimeError):
+        return False
+
+
+def _remove_stale_addon_shortcuts(addon) -> None:
+    for keymap_name in ("Object Mode", "3D View"):
+        try:
+            keymap = addon.keymaps.get(keymap_name)
+        except (AttributeError, ReferenceError, RuntimeError):
+            continue
+        if keymap is None:
+            continue
+        for item in tuple(keymap.keymap_items):
+            if not _is_adaptive_atlas_shortcut(item):
+                continue
+            try:
+                keymap.keymap_items.remove(item)
+            except (AttributeError, ReferenceError, RuntimeError, ValueError):
+                pass
+
+
+def register_keymaps() -> None:
+    unregister_keymaps()
+    addon = _addon_keyconfig()
+    if addon is None:
+        return
+    try:
+        keymap = addon.keymaps.new(
+            name="Object Mode",
+            space_type="EMPTY",
+            region_type="WINDOW",
+        )
+        quick_pie = keymap.keymap_items.new(
+            "adaptive_atlas.quick_pie",
+            type="D",
+            value="PRESS",
+            alt=True,
+            head=True,
+        )
+        _ADDON_KEYMAPS.append((keymap, quick_pie))
+
+        undo = keymap.keymap_items.new(
+            "adaptive_atlas.atlas_history",
+            type="E",
+            value="PRESS",
+            alt=True,
+            head=True,
+        )
+        undo.properties.action = "UNDO"
+        _ADDON_KEYMAPS.append((keymap, undo))
+
+        redo = keymap.keymap_items.new(
+            "adaptive_atlas.atlas_history",
+            type="R",
+            value="PRESS",
+            alt=True,
+            head=True,
+        )
+        redo.properties.action = "REDO"
+        _ADDON_KEYMAPS.append((keymap, redo))
+    except (AttributeError, RuntimeError, TypeError):
+        unregister_keymaps()
+
+
+def unregister_keymaps() -> None:
+    while _ADDON_KEYMAPS:
+        keymap, item = _ADDON_KEYMAPS.pop()
+        try:
+            keymap.keymap_items.remove(item)
+        except (AttributeError, ReferenceError, RuntimeError, ValueError):
+            pass
+    addon = _addon_keyconfig()
+    if addon is not None:
+        _remove_stale_addon_shortcuts(addon)
 
 
 def register() -> None:
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
+    register_keymaps()
 
 
 def unregister() -> None:
+    unregister_keymaps()
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)
     clear_editor_states()

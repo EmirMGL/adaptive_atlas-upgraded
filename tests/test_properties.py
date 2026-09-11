@@ -240,6 +240,11 @@ class PropertyModelTests(unittest.TestCase):
             self.extension.register()
             registered_names = {class_type.__name__ for class_type in self.registered}
             self.assertIn("ADAPTIVEATLAS_PT_main", registered_names)
+            self.assertIn("ADAPTIVEATLAS_MT_quick_pie", registered_names)
+            self.assertIn("ADAPTIVEATLAS_MT_edit_pie", registered_names)
+            self.assertIn("ADAPTIVEATLAS_MT_layout_pie", registered_names)
+            self.assertIn("ADAPTIVEATLAS_MT_production_pie", registered_names)
+            self.assertIn("ADAPTIVEATLAS_OT_quick_pie", registered_names)
             for operator_name in (
                 "ADAPTIVEATLAS_OT_canvas_action",
                 "ADAPTIVEATLAS_OT_canvas_modal",
@@ -252,6 +257,98 @@ class PropertyModelTests(unittest.TestCase):
             self.assertTrue(hasattr(_Object, "adaptive_atlas"))
             self.extension.unregister()
             self.assertEqual([], self.registered)
+
+    def test_quick_pie_addon_keymaps_register_and_unregister_cleanly(self):
+        self.extension.register()
+        ui_module = importlib.import_module("adaptive_atlas.ui")
+        created_items = []
+        removed_items = []
+
+        class KeymapItems:
+            def __init__(self):
+                self.items = []
+
+            def new(self, idname, **event):
+                item = SimpleNamespace(
+                    idname=idname,
+                    properties=SimpleNamespace(),
+                    **event,
+                )
+                created_items.append(item)
+                if event.get("head"):
+                    self.items.insert(0, item)
+                else:
+                    self.items.append(item)
+                return item
+
+            def remove(self, item):
+                self.items.remove(item)
+                removed_items.append(item)
+
+            def __iter__(self):
+                return iter(self.items)
+
+        class Keymaps:
+            def __init__(self):
+                self.maps = {}
+                self.created_with = []
+
+            def new(self, **kwargs):
+                self.created_with.append(kwargs)
+                return self.maps.setdefault(
+                    kwargs["name"],
+                    SimpleNamespace(keymap_items=KeymapItems()),
+                )
+
+            def get(self, name):
+                return self.maps.get(name)
+
+        keymaps = Keymaps()
+        ui_module.bpy.context = SimpleNamespace(
+            window_manager=SimpleNamespace(
+                keyconfigs=SimpleNamespace(
+                    addon=SimpleNamespace(keymaps=keymaps),
+                ),
+            ),
+        )
+        try:
+            ui_module.register_keymaps()
+            first_items = tuple(created_items)
+            self.assertEqual(
+                [
+                    ("adaptive_atlas.quick_pie", "D", "PRESS", True, True),
+                    ("adaptive_atlas.atlas_history", "E", "PRESS", True, True),
+                    ("adaptive_atlas.atlas_history", "R", "PRESS", True, True),
+                ],
+                [
+                    (item.idname, item.type, item.value, item.alt, item.head)
+                    for item in created_items
+                ],
+            )
+            self.assertEqual("UNDO", created_items[1].properties.action)
+            self.assertEqual("REDO", created_items[2].properties.action)
+            self.assertEqual(
+                {
+                    "name": "Object Mode",
+                    "space_type": "EMPTY",
+                    "region_type": "WINDOW",
+                },
+                keymaps.created_with[0],
+            )
+
+            ui_module.register_keymaps()
+            self.assertEqual(6, len(created_items))
+            self.assertEqual(list(first_items[::-1]), removed_items)
+            self.assertEqual(3, len(ui_module._ADDON_KEYMAPS))
+            ui_module.unregister_keymaps()
+            self.assertEqual(
+                list(first_items[::-1]) + list(created_items[3:][::-1]),
+                removed_items,
+            )
+            self.assertEqual([], ui_module._ADDON_KEYMAPS)
+        finally:
+            ui_module.unregister_keymaps()
+            delattr(ui_module.bpy, "context")
 
     def test_atlas_mutations_use_local_history_not_blender_undo_flags(self):
         self.extension.register()

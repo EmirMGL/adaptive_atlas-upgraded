@@ -1,12 +1,33 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.7.2 completes the first end-to-end workflow, adds
-image-backed AO/Emission/Alpha transfer, and adds optional ORM packing.
+atlases. Version 0.9.1 adds an incremental production workflow on top of the
+accepted 0.7.2 end-to-end, secondary-channel, and ORM foundation.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. Rendered baking, geometry AO,
 complex procedural transparency, and joined output meshes remain absent.
+
+## 0.9.1 incremental production workflow
+
+- The Adaptive Atlas Quick Pie is shortcut-only. Its Editing and Layout
+  sub-pies expose the existing Atlas actions, while its Production Workflow
+  sub-pie contains **Lock All Existing**, **Pack New Only**, and **Repack
+  Unlocked** without adding permanent launcher or workflow sections to the
+  N-panel or Atlas Editor.
+- Blender add-on keymaps provide user-configurable **Alt+D** for the Quick Pie,
+  **Alt+E** for Atlas Undo, and **Alt+R** for Atlas Redo. Visible Atlas Editor
+  controls remain available.
+- **Lock All Existing** freezes every current valid allocation without moving
+  it; **Pack New Only** allocates only participating objects without an
+  allocation and treats every existing rectangle as a fixed obstacle.
+- **Repack Unlocked** is available as an explicit production action and uses
+  the established transaction-safe allocator. Locked region identity, pixel
+  geometry, object metadata, and resulting UV placement remain exact.
+- Project schema remains version 5. Texture generation continues through the
+  accepted complete Atlas generation path for all supported channels and ORM.
+- `scripts/blender_acceptance_0_9_1.py` provides focused `[PASS]` / `[FAIL]`
+  coverage plus a short manual Blender checklist.
 
 ## 0.7.0–0.7.2 end-to-end workflow, secondary channels, and ORM
 
@@ -685,7 +706,7 @@ power-of-two leaf regions. Pixel geometry remains the source of truth;
 1. Open Blender 4.2 or newer.
 2. Open **Edit > Preferences > Get Extensions**.
 3. Open the upper-right menu and choose **Install from Disk**.
-4. Select `adaptive_atlas-0.5.3.zip`.
+4. Select `adaptive_atlas-0.9.1.zip`.
 5. Enable **Adaptive Texture Atlas** if necessary.
 
 ## Blender manual acceptance checklist
