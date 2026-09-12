@@ -1,12 +1,27 @@
 # Adaptive Texture Atlas
 
 Blender Extension foundation for controlled, mixed-resolution game texture
-atlases. Version 0.9.2 adds a comprehensive read-only preflight gate on top of
-the accepted 0.9.1 incremental production workflow.
+atlases. Version 0.9.3 adds production-operation failure recovery on top of the
+accepted 0.9.2 comprehensive preflight gate.
 
 Legacy Padding remains stored only for backward compatibility; it is hidden
 from the normal UI and ignored by UV placement. Rendered baking, geometry AO,
 complex procedural transparency, and joined output meshes remain absent.
+
+## 0.9.3 failure recovery
+
+- Production operators preserve and restore the artist's active object,
+  selection, render engine, active material, active/render UV roles, and shader
+  node selection through one shared `try/finally` recovery boundary.
+- Existing backend transactions remain authoritative for generated image
+  pixels/configuration, UV writes, staged materials/nodes, and output copies;
+  failed work is rolled back without changing source data.
+- Failure-path tests deliberately exercise transient Blender-state restoration
+  and the already-established generated-image/material cleanup transactions.
+- Project schema remains version 5; failure recovery adds no persistent data
+  and requires no migration.
+- `scripts/blender_acceptance_0_9_3.py` provides focused `[PASS]` / `[FAIL]`
+  recovery checks plus a short separate manual UI checklist.
 
 ## 0.9.2 complete preflight
 

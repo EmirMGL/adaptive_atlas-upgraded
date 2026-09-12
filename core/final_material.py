@@ -18,6 +18,7 @@ from .images import (
     scoped_atlas_resource_name,
 )
 from .uv_generation import ADAPTIVE_ATLAS_UV_NAME
+from ..utils.blender_compat import ensure_material_node_tree
 
 
 FINAL_MATERIAL_NAME = "MAT_AdaptiveAtlas"
@@ -195,14 +196,13 @@ def _set_principled_defaults(principled) -> None:
 
 
 def _configure_material(material, plan: FinalMaterialPlan) -> None:
-    material.use_nodes = True
+    tree = ensure_material_node_tree(material)
     if hasattr(material, "use_fake_user"):
         material.use_fake_user = True
     if any(binding.channel == "ALPHA" for binding in plan.bindings) and hasattr(
         material, "surface_render_method"
     ):
         material.surface_render_method = "DITHERED"
-    tree = getattr(material, "node_tree", None)
     if tree is None:
         raise FinalMaterialError("Blender did not create a shader node tree.")
     nodes = tree.nodes

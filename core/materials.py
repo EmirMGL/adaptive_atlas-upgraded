@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Iterable
 
+from ..utils.blender_compat import material_has_node_tree
+
 from .uv import (
     active_uv_layer_name,
     available_uv_layer_names,
@@ -604,7 +606,7 @@ def _material_principled(material, object_name: str):
     is first.
     """
     material_name = str(getattr(material, "name", "<unnamed>"))
-    if not bool(getattr(material, "use_nodes", False)) or getattr(material, "node_tree", None) is None:
+    if not material_has_node_tree(material):
         return None, (), None, _issue(
             severity="ERROR",
             code="NODES_DISABLED",

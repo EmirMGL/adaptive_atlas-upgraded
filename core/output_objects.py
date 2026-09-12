@@ -18,6 +18,7 @@ from .final_material import (
 )
 from .images import build_atlas_image_plan, scoped_atlas_resource_name
 from .uv_generation import ADAPTIVE_ATLAS_UV_NAME
+from ..utils.blender_compat import material_has_node_tree
 
 
 OUTPUT_COLLECTION_NAME = "Adaptive Atlas Output"
@@ -107,7 +108,7 @@ def _material_issue(
         return f"{material_name} is stale for the current Atlas layout."
     if _get_custom(material, UV_MATERIAL_KEY, "") != ADAPTIVE_ATLAS_UV_NAME:
         return f"{material_name} does not use {ADAPTIVE_ATLAS_UV_NAME}."
-    if not bool(getattr(material, "use_nodes", False)):
+    if not material_has_node_tree(material):
         return f"{material_name} has no usable node graph."
     tree = getattr(material, "node_tree", None)
     if tree is None:

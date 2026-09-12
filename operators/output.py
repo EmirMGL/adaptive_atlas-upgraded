@@ -12,6 +12,7 @@ from ..core.output_objects import (
 )
 from ..editor.analysis import validate_atlas_project
 from ..properties import migrate_project_schema
+from ..utils.failure_recovery import preserve_blender_state
 
 
 class ADAPTIVEATLAS_OT_create_output_objects(bpy.types.Operator):
@@ -130,14 +131,19 @@ class ADAPTIVEATLAS_OT_create_output_objects(bpy.types.Operator):
             )
             return {"CANCELLED"}
 
-        result = create_output_objects(
-            context.scene,
-            bpy.data.materials,
-            bpy.data.collections,
-            bpy.data.objects,
-            bpy.data.meshes,
-            replace_existing=bool(self.replace_existing),
-        )
+        try:
+            with preserve_blender_state(context):
+                result = create_output_objects(
+                    context.scene,
+                    bpy.data.materials,
+                    bpy.data.collections,
+                    bpy.data.objects,
+                    bpy.data.meshes,
+                    replace_existing=bool(self.replace_existing),
+                )
+        except Exception as error:
+            self.report({"ERROR"}, f"Could not create Atlas output objects safely: {error}")
+            return {"CANCELLED"}
         level = {"INFO"} if result.success else {"ERROR"}
         self.report(level, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}

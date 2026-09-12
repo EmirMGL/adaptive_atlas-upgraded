@@ -30,6 +30,7 @@ from ..editor.analysis import validate_atlas_project
 from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
 from ..editor.preflight import PREFLIGHT_CATEGORIES, run_complete_preflight
 from ..properties import migrate_project_schema
+from ..utils.failure_recovery import preserve_blender_state
 
 
 _OUTPUT_ITEMS = tuple(
@@ -161,7 +162,15 @@ class ADAPTIVEATLAS_OT_create_destination_images(bpy.types.Operator):
             self.report({"ERROR"}, validation.issues[0].message)
             return {"CANCELLED"}
 
-        result = create_destination_images(project, bpy.data.images)
+        try:
+            with preserve_blender_state(context):
+                result = create_destination_images(project, bpy.data.images)
+        except Exception as error:
+            self.report(
+                {"ERROR"},
+                f"Could not create Atlas destination images safely: {error}",
+            )
+            return {"CANCELLED"}
         self.report({"INFO"} if result.success else {"ERROR"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
 
@@ -396,13 +405,14 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                         "Texture source readiness changed; review the updated warning and run generation again.",
                     )
                     return {"CANCELLED"}
-            result = generate_atlas_textures(
-                project,
-                objects,
-                bpy.data.images,
-                channels=channels,
-                allow_missing_sources=bool(confirmed_signature),
-            )
+            with preserve_blender_state(context):
+                result = generate_atlas_textures(
+                    project,
+                    objects,
+                    bpy.data.images,
+                    channels=channels,
+                    allow_missing_sources=bool(confirmed_signature),
+                )
         except Exception as error:
             self.report(
                 {"ERROR"},
@@ -436,11 +446,19 @@ class ADAPTIVEATLAS_OT_create_final_material(bpy.types.Operator):
         if not validation.valid:
             self.report({"ERROR"}, validation.issues[0].message)
             return {"CANCELLED"}
-        result = create_final_atlas_material(
-            project,
-            bpy.data.images,
-            bpy.data.materials,
-        )
+        try:
+            with preserve_blender_state(context):
+                result = create_final_atlas_material(
+                    project,
+                    bpy.data.images,
+                    bpy.data.materials,
+                )
+        except Exception as error:
+            self.report(
+                {"ERROR"},
+                f"Could not create the final Atlas material safely: {error}",
+            )
+            return {"CANCELLED"}
         report_level = (
             {"WARNING"}
             if result.success and result.unavailable_channels
@@ -534,16 +552,21 @@ class ADAPTIVEATLAS_OT_save_generated_map(bpy.types.Operator):
         if not preflight.valid:
             _report_preflight_failure(self, preflight)
             return {"CANCELLED"}
-        result = save_generated_map(
-            project,
-            bpy.data.images,
-            self.output_id,
-            resolve_path=bpy.path.abspath,
-            overwrite=(
-                project.output_overwrite_policy == "OVERWRITE"
-                or self.confirmed_overwrite
-            ),
-        )
+        try:
+            with preserve_blender_state(context):
+                result = save_generated_map(
+                    project,
+                    bpy.data.images,
+                    self.output_id,
+                    resolve_path=bpy.path.abspath,
+                    overwrite=(
+                        project.output_overwrite_policy == "OVERWRITE"
+                        or self.confirmed_overwrite
+                    ),
+                )
+        except Exception as error:
+            self.report({"ERROR"}, f"Could not save the Atlas texture safely: {error}")
+            return {"CANCELLED"}
         self.report({"INFO"} if result.success else {"WARNING"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
 
@@ -621,15 +644,20 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
         if not preflight.valid:
             _report_preflight_failure(self, preflight)
             return {"CANCELLED"}
-        result = save_generated_maps(
-            project,
-            bpy.data.images,
-            resolve_path=bpy.path.abspath,
-            overwrite=(
-                project.output_overwrite_policy == "OVERWRITE"
-                or self.confirmed_overwrite
-            ),
-        )
+        try:
+            with preserve_blender_state(context):
+                result = save_generated_maps(
+                    project,
+                    bpy.data.images,
+                    resolve_path=bpy.path.abspath,
+                    overwrite=(
+                        project.output_overwrite_policy == "OVERWRITE"
+                        or self.confirmed_overwrite
+                    ),
+                )
+        except Exception as error:
+            self.report({"ERROR"}, f"Could not save Atlas textures safely: {error}")
+            return {"CANCELLED"}
         self.report({"INFO"} if result.success else {"ERROR"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
 

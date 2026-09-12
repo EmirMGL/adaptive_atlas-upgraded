@@ -11,6 +11,7 @@ from ..core.uv_generation import (
     build_object_uv_generation_plan,
 )
 from ..editor.analysis import validate_atlas_project
+from ..utils.failure_recovery import preserve_blender_state
 
 
 def participating_mesh_objects(scene) -> tuple:
@@ -58,7 +59,8 @@ class ADAPTIVEATLAS_OT_generate_uvs(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            result = generate_scene_adaptive_atlas_uvs(context.scene)
+            with preserve_blender_state(context):
+                result = generate_scene_adaptive_atlas_uvs(context.scene)
         except UVGenerationError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
