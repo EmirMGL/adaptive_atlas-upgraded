@@ -14,7 +14,7 @@ class Milestone091BoundaryTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.9.3", manifest["version"])
+        self.assertEqual("1.0.0", manifest["version"])
         tree = ast.parse((REPOSITORY / "properties.py").read_text(encoding="utf-8"))
         schema = next(
             node.value.value

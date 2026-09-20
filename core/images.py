@@ -1,10 +1,10 @@
-"""Destination-image planning and creation through Adaptive Atlas 0.7.2.
+"""Destination-image planning and creation.
 
 This module plans and creates channel-aware destination image data-blocks and
 tracks whether a current-layout destination has completed pixel generation.
 Texture transfer and saving live in the separate transfer module; final
 material creation consumes this module's exact ownership/current-layout
-metadata. ORM is planned as an independently selected packed destination.
+metadata. ORM is an independently selected packed destination.
 """
 
 from __future__ import annotations

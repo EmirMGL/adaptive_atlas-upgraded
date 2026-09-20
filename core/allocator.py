@@ -53,34 +53,57 @@ def validate_non_overlapping(
 ) -> tuple[OverlapIssue, ...]:
     """Return every duplicate-owner or rectangle-overlap issue."""
     rectangles = tuple(allocations)
-    issues: list[OverlapIssue] = []
+    indexed_issues: list[tuple[int, int, OverlapIssue]] = []
+    by_owner: dict[str, list[int]] = {}
+    for index, rectangle in enumerate(rectangles):
+        by_owner.setdefault(rectangle.allocation_id, []).append(index)
 
-    for index, first in enumerate(rectangles):
-        for second in rectangles[index + 1 :]:
+    # Duplicate ownership must be reported even when rectangles are far apart.
+    for allocation_id, indices in by_owner.items():
+        for offset, first_index in enumerate(indices):
+            for second_index in indices[offset + 1:]:
+                indexed_issues.append((
+                    first_index,
+                    second_index,
+                    OverlapIssue(
+                        first_allocation_id=allocation_id,
+                        second_allocation_id=allocation_id,
+                        message=f"Duplicate allocation identifier: '{allocation_id}'.",
+                    ),
+                ))
+
+    # Sweep by lower Y edge. Once a later rectangle starts above the current
+    # rectangle, every remaining pair is vertically separated.
+    ordered = sorted(
+        enumerate(rectangles),
+        key=lambda item: (item[1].y, item[1].x, item[0]),
+    )
+    for offset, (first_index, first) in enumerate(ordered):
+        for second_index, second in ordered[offset + 1:]:
+            if second.y >= first.y + first.height:
+                break
             if first.allocation_id == second.allocation_id:
-                issues.append(
-                    OverlapIssue(
-                        first_allocation_id=first.allocation_id,
-                        second_allocation_id=second.allocation_id,
-                        message=(
-                            "Duplicate allocation identifier: "
-                            f"'{first.allocation_id}'."
-                        ),
-                    )
-                )
-            elif rectangles_overlap(first, second):
-                issues.append(
-                    OverlapIssue(
-                        first_allocation_id=first.allocation_id,
-                        second_allocation_id=second.allocation_id,
-                        message=(
-                            f"Allocations '{first.allocation_id}' and "
-                            f"'{second.allocation_id}' overlap."
-                        ),
-                    )
-                )
+                continue
+            if not rectangles_overlap(first, second):
+                continue
+            lower_index, upper_index = sorted((first_index, second_index))
+            earlier = rectangles[lower_index]
+            later = rectangles[upper_index]
+            indexed_issues.append((
+                lower_index,
+                upper_index,
+                OverlapIssue(
+                    first_allocation_id=earlier.allocation_id,
+                    second_allocation_id=later.allocation_id,
+                    message=(
+                        f"Allocations '{earlier.allocation_id}' and "
+                        f"'{later.allocation_id}' overlap."
+                    ),
+                ),
+            ))
 
-    return tuple(issues)
+    indexed_issues.sort(key=lambda item: (item[0], item[1]))
+    return tuple(item[2] for item in indexed_issues)
 
 
 def validate_locked_allocations(
@@ -480,18 +503,33 @@ class HierarchicalAtlasAllocator:
         return None
 
     def _select_available_node(self, requested_size: int) -> AtlasNode | None:
-        candidates = [
-            node
-            for node in self.root.iter_nodes()
-            if node.size >= requested_size
-            and (
-                (node.state is NodeState.FREE and node.is_leaf and not node.error_message)
-                or (
-                    node.state is NodeState.SPLIT
-                    and self._subtree_is_completely_free(node)
-                )
+        candidates = []
+
+        def visit(node: AtlasNode) -> bool:
+            child_free = tuple(visit(child) for child in node.children)
+            unowned = (
+                not node.error_message
+                and not node.locked
+                and node.allocation_id is None
             )
-        ]
+            leaf_free = (
+                unowned
+                and node.state is NodeState.FREE
+                and node.is_leaf
+            )
+            subtree_free = (
+                unowned
+                and node.state is NodeState.SPLIT
+                and len(child_free) == 4
+                and all(child_free)
+            )
+            if node.size >= requested_size and (leaf_free or subtree_free):
+                candidates.append(node)
+            return leaf_free or subtree_free
+
+        # Compute free-subtree state once per node. The previous candidate
+        # scan recursively re-walked descendants for every split node.
+        visit(self.root)
         if not candidates:
             return None
 
@@ -1485,6 +1523,7 @@ def pack_with_fixed_allocations(
     movable_requests: Iterable[AllocationRequest],
     fixed_allocations: Iterable[AllocationRect],
     default_cell_size: int | None = None,
+    progress_callback=None,
 ) -> PackResult:
     """Build a candidate while preserving every fixed rectangle and lock flag."""
     fixed = tuple(fixed_allocations)
@@ -1520,13 +1559,33 @@ def pack_with_fixed_allocations(
         )
 
     failures: list[AllocationFailure] = []
-    for rect in sorted(
+    ordered_fixed = tuple(sorted(
         fixed,
         key=lambda item: (-item.width, item.allocation_id),
-    ):
-        result = allocator.reserve(rect)
+    ))
+    ordered_requests = tuple(sorted(
+        movable_requests,
+        key=lambda request: (-request.size, request.allocation_id),
+    ))
+    progress_total = len(ordered_fixed) + len(ordered_requests)
+    progress_done = 0
+
+    for rect in ordered_fixed:
+        # The allocator is already a private, uncommitted batch candidate.
+        # Per-item clone/validation would repeat the entire growing tree.
+        result = allocator._reserve_in_place(rect)
         if not result.success and result.failure is not None:
             failures.append(result.failure)
+        progress_done += 1
+        if progress_callback is not None:
+            try:
+                progress_callback(
+                    progress_done,
+                    progress_total,
+                    f"Preserved {rect.owner_label or rect.allocation_id}",
+                )
+            except Exception:
+                pass
 
     if failures:
         return PackResult(
@@ -1535,14 +1594,20 @@ def pack_with_fixed_allocations(
             failures=tuple(failures),
         )
 
-    ordered_requests = sorted(
-        movable_requests,
-        key=lambda request: (-request.size, request.allocation_id),
-    )
     for request in ordered_requests:
-        result = allocator.allocate(request)
+        result = allocator._allocate_in_place(request)
         if not result.success and result.failure is not None:
             failures.append(result.failure)
+        progress_done += 1
+        if progress_callback is not None:
+            try:
+                progress_callback(
+                    progress_done,
+                    progress_total,
+                    f"Packed {request.owner_label or request.allocation_id}",
+                )
+            except Exception:
+                pass
 
     allocations = allocator.allocations()
     for issue in validate_non_overlapping(allocations):

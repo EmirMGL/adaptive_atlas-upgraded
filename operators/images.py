@@ -5,14 +5,18 @@ from __future__ import annotations
 import json
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, StringProperty
+from bpy.props import (
+    BoolProperty,
+    CollectionProperty,
+    EnumProperty,
+    IntProperty,
+    StringProperty,
+)
 
 from ..core.baking import (
     TextureTransferError,
     format_missing_texture_sources,
     generate_atlas_textures,
-    inspect_selected_texture_transfers,
-    preflight_orm_sources,
     save_generated_map,
     save_generated_maps,
     unsaved_generated_channels,
@@ -26,6 +30,7 @@ from ..core.images import (
     create_destination_images,
 )
 from ..core.final_material import create_final_atlas_material
+from ..core.runtime_cache import runtime_cache_epoch
 from ..editor.analysis import validate_atlas_project
 from ..editor.history import begin_atlas_transaction, commit_atlas_transaction
 from ..editor.preflight import PREFLIGHT_CATEGORIES, run_complete_preflight
@@ -37,6 +42,63 @@ _OUTPUT_ITEMS = tuple(
     (definition.channel, definition.label, f"Toggle {definition.label} output")
     for definition in CHANNEL_DEFINITIONS
 ) + (("ORM", "ORM", "Toggle the packed ORM output destination"),)
+
+
+class ADAPTIVEATLAS_PG_preflight_display_item(bpy.types.PropertyGroup):
+    """One runtime-only row in a bounded, scrollable result list."""
+
+    text: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    severity: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    kind: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+
+class ADAPTIVEATLAS_UL_preflight_results(bpy.types.UIList):
+    """Scrollable preflight/result content with the dialog footer left fixed."""
+
+    def draw_item(
+        self,
+        _context,
+        layout,
+        _data,
+        item,
+        _icon,
+        _active_data,
+        _active_property,
+        _index=0,
+        _flt_flag=0,
+    ):
+        row = layout.row()
+        row.alert = item.severity == "ERROR"
+        icon = (
+            "ERROR"
+            if item.severity == "ERROR"
+            else ("CHECKMARK" if item.severity == "PASS" else "INFO")
+        )
+        row.label(text=item.text, icon=icon)
+
+
+def _replace_display_items(collection, rows) -> None:
+    collection.clear()
+    for text, severity, kind in rows:
+        item = collection.add()
+        item.text = str(text)
+        item.severity = str(severity)
+        item.kind = str(kind)
+
+
+def _draw_scrollable_results(layout, owner, collection_name: str, index_name: str):
+    collection = getattr(owner, collection_name)
+    layout.template_list(
+        "ADAPTIVEATLAS_UL_preflight_results",
+        "",
+        owner,
+        collection_name,
+        owner,
+        index_name,
+        rows=max(4, min(12, len(collection))),
+        maxrows=12,
+        type="DEFAULT",
+    )
 
 
 def _enabled_transfer_channels(project) -> tuple[str, ...]:
@@ -87,6 +149,43 @@ def _complete_preflight(scene, *, phase="GENERATION", output_ids=None):
         phase=phase,
         output_ids=output_ids,
         resolve_path=bpy.path.abspath,
+    )
+
+
+def _generation_preflight_key(scene) -> tuple:
+    """Cheap conservative signature for reusing one dialog's preflight."""
+    project = scene.adaptive_atlas
+    return (
+        runtime_cache_epoch(),
+        str(getattr(project, "region_state_json", "")),
+        tuple(
+            (
+                definition.channel,
+                bool(getattr(project, definition.property_name, False)),
+            )
+            for definition in CHANNEL_DEFINITIONS
+        ),
+        bool(getattr(project, "packed_orm", False)),
+    )
+
+
+def _export_preflight_key(scene, output_ids=None) -> tuple:
+    """Conservative signature for reusing one save confirmation preflight."""
+    project = scene.adaptive_atlas
+    return (
+        _generation_preflight_key(scene),
+        None if output_ids is None else tuple(output_ids),
+        str(getattr(project, "atlas_name", "")),
+        int(getattr(project, "atlas_size", 0)),
+        str(getattr(project, "output_directory", "")),
+        str(getattr(project, "output_overwrite_policy", "")),
+        tuple(
+            (
+                str(getattr(project, definition.filename_property, "")),
+                str(getattr(project, definition.file_format_property, "")),
+            )
+            for definition in CHANNEL_DEFINITIONS
+        ),
     )
 
 
@@ -210,8 +309,61 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         default="",
         options={"HIDDEN", "SKIP_SAVE"},
     )
+    result_items: CollectionProperty(
+        type=ADAPTIVEATLAS_PG_preflight_display_item,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    result_index: IntProperty(
+        default=0,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
 
-    def _validated_scope(self, context):
+    def _refresh_dialog_items(self):
+        rows = []
+        if self.complete_preflight_details:
+            rows.append(("Complete preflight found blocking issues.", "ERROR", "HEADER"))
+            details = tuple(json.loads(self.complete_preflight_details))
+            for category in PREFLIGHT_CATEGORIES:
+                category_details = tuple(item for item in details if item[0] == category)
+                if not category_details:
+                    continue
+                rows.append((category.title(), "INFO", "HEADER"))
+                rows.extend(
+                    (message, severity, "ISSUE")
+                    for _category, severity, message in category_details
+                )
+        else:
+            if self.unsaved_image_details:
+                rows.extend((
+                    ("Unsaved generated Atlas images", "ERROR", "HEADER"),
+                    ("Regeneration will replace these in-memory pixels:", "INFO", "INFO"),
+                ))
+                rows.extend(
+                    (line, "ERROR", "ISSUE")
+                    for line in self.unsaved_image_details.splitlines()
+                )
+                rows.append((
+                    "Save them first or continue to discard those unsaved pixels.",
+                    "INFO",
+                    "INFO",
+                ))
+            if self.missing_source_details:
+                rows.extend((
+                    ("Missing supported texture sources", "ERROR", "HEADER"),
+                    ("The following allocated object/channel sources are unsupported:", "INFO", "INFO"),
+                ))
+                rows.extend(
+                    (line, "ERROR", "ISSUE")
+                    for line in self.missing_source_details.splitlines()
+                )
+                rows.extend((
+                    ("Continue with available sources?", "INFO", "INFO"),
+                    ("Missing regions will use their defined channel backgrounds.", "INFO", "INFO"),
+                ))
+        _replace_display_items(self.result_items, rows)
+        self.result_index = 0
+
+    def _validated_scope(self, context, *, reuse_cached=False):
         migrated, message = migrate_project_schema(context.scene)
         if not migrated:
             self.report({"ERROR"}, message)
@@ -221,7 +373,15 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         if not project.initialized or not project.region_state_json:
             self.report({"ERROR"}, "Initialize the Atlas layout first.")
             return None
-        preflight = _complete_preflight(context.scene)
+        preflight_key = _generation_preflight_key(context.scene)
+        preflight = None
+        if reuse_cached:
+            if getattr(self, "_complete_preflight_key", None) == preflight_key:
+                preflight = getattr(self, "_complete_preflight_report", None)
+        if preflight is None:
+            preflight = _complete_preflight(context.scene)
+            self._complete_preflight_key = preflight_key
+            self._complete_preflight_report = preflight
         if not preflight.valid:
             self.complete_preflight_details = json.dumps(tuple(
                 (issue.category, issue.severity, issue.display_message)
@@ -237,9 +397,11 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
             and bool(getattr(getattr(obj, "adaptive_atlas", None), "enabled", False))
             and str(getattr(obj.adaptive_atlas, "allocation_state", "")) == "ALLOCATED"
         )
-        return project, objects
+        return project, objects, preflight
 
     def invoke(self, context, _event):
+        self._complete_preflight_key = None
+        self._complete_preflight_report = None
         self.confirmed_missing_signature = ""
         self.missing_source_details = ""
         self.confirmed_unsaved_signature = ""
@@ -248,6 +410,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         scope = self._validated_scope(context)
         if scope is None:
             if self.complete_preflight_details:
+                self._refresh_dialog_items()
                 return context.window_manager.invoke_props_dialog(
                     self,
                     width=700,
@@ -255,7 +418,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                     confirm_text="Close",
                 )
             return {"CANCELLED"}
-        project, objects = scope
+        project, objects, complete_preflight = scope
         channels = _enabled_transfer_channels(project)
         if not channels:
             self.report(
@@ -264,14 +427,8 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
             )
             return {"CANCELLED"}
         try:
-            preflights = inspect_selected_texture_transfers(
-                project,
-                objects,
-                channels,
-            )
+            preflights = complete_preflight.transfer_preflights
             all_missing_sources = _combined_missing_sources(preflights)
-            if bool(getattr(project, "packed_orm", False)):
-                preflight_orm_sources(project, preflights)
             missing_sources = _confirmation_missing_sources(
                 project, all_missing_sources
             )
@@ -293,6 +450,7 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
         self.missing_source_details = _bounded_missing_details(missing_sources)
         self.confirmed_unsaved_signature = json.dumps(unsaved)
         self.unsaved_image_details = "\n".join(unsaved)
+        self._refresh_dialog_items()
         return context.window_manager.invoke_props_dialog(
             self,
             width=560,
@@ -303,42 +461,12 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
 
     def draw(self, context):
         del context
-        layout = self.layout
-        if self.complete_preflight_details:
-            layout.label(text="Complete preflight found blocking issues.", icon="ERROR")
-            details = tuple(json.loads(self.complete_preflight_details))
-            for category in PREFLIGHT_CATEGORIES:
-                category_details = tuple(
-                    item for item in details if item[0] == category
-                )
-                if not category_details:
-                    continue
-                box = layout.box()
-                box.label(text=category.title())
-                for _category, severity, message in category_details:
-                    row = box.row()
-                    row.alert = severity == "ERROR"
-                    row.label(
-                        text=message,
-                        icon="ERROR" if severity == "ERROR" else "INFO",
-                    )
-            return
-        if self.unsaved_image_details:
-            box = layout.box()
-            box.label(text="Unsaved generated Atlas images", icon="ERROR")
-            box.label(text="Regeneration will replace these in-memory pixels:")
-            for line in self.unsaved_image_details.splitlines():
-                box.label(text=line)
-            box.label(text="Save them first or continue to discard those unsaved pixels.")
-        if self.missing_source_details:
-            box = layout.box()
-            box.label(text="Missing supported texture sources", icon="ERROR")
-            box.label(text="The following allocated object/channel sources are unsupported:")
-            for line in self.missing_source_details.splitlines():
-                box.label(text=line)
-            box.separator()
-            box.label(text="Continue with available sources?")
-            box.label(text="Missing regions will use their defined channel backgrounds.")
+        _draw_scrollable_results(
+            self.layout,
+            self,
+            "result_items",
+            "result_index",
+        )
 
     def execute(self, context):
         if self.complete_preflight_details:
@@ -347,10 +475,10 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                 "Texture generation remains cancelled; resolve the Complete Preflight issues and run again.",
             )
             return {"CANCELLED"}
-        scope = self._validated_scope(context)
+        scope = self._validated_scope(context, reuse_cached=True)
         if scope is None:
             return {"CANCELLED"}
-        project, objects = scope
+        project, objects, complete_preflight = scope
         channels = _enabled_transfer_channels(project)
         if not channels:
             self.report(
@@ -359,14 +487,8 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
             )
             return {"CANCELLED"}
         try:
-            preflights = inspect_selected_texture_transfers(
-                project,
-                objects,
-                channels,
-            )
+            preflights = complete_preflight.transfer_preflights
             all_missing_sources = _combined_missing_sources(preflights)
-            if bool(getattr(project, "packed_orm", False)):
-                preflight_orm_sources(project, preflights)
             missing_sources = _confirmation_missing_sources(
                 project, all_missing_sources
             )
@@ -405,14 +527,23 @@ class ADAPTIVEATLAS_OT_generate_atlas_textures(bpy.types.Operator):
                         "Texture source readiness changed; review the updated warning and run generation again.",
                     )
                     return {"CANCELLED"}
-            with preserve_blender_state(context):
-                result = generate_atlas_textures(
-                    project,
-                    objects,
-                    bpy.data.images,
-                    channels=channels,
-                    allow_missing_sources=bool(confirmed_signature),
-                )
+            window_manager = context.window_manager
+            window_manager.progress_begin(0, 100)
+            try:
+                with preserve_blender_state(context):
+                    result = generate_atlas_textures(
+                        project,
+                        objects,
+                        bpy.data.images,
+                        channels=channels,
+                        allow_missing_sources=bool(confirmed_signature),
+                        preflights=preflights,
+                        progress_callback=lambda done, total, _label: (
+                            window_manager.progress_update(100.0 * done / max(1, total))
+                        ),
+                    )
+            finally:
+                window_manager.progress_end()
         except Exception as error:
             self.report(
                 {"ERROR"},
@@ -429,7 +560,7 @@ class ADAPTIVEATLAS_OT_create_final_material(bpy.types.Operator):
     bl_idname = "adaptive_atlas.create_final_material"
     bl_label = "Create Final Atlas Material"
     bl_description = (
-        "Create or update MAT_AdaptiveAtlas from current generated core PBR maps"
+        "Create or update the shared Atlas material from current generated maps"
     )
     bl_options = {"REGISTER"}
 
@@ -593,18 +724,18 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
     )
 
     def invoke(self, context, _event):
+        self._complete_preflight_key = None
+        self._complete_preflight_report = None
         self.confirmed_overwrite = False
         self.overwrite_details = ""
         preflight = _complete_preflight(context.scene, phase="EXPORT")
+        self._complete_preflight_key = _export_preflight_key(context.scene)
+        self._complete_preflight_report = preflight
         if not preflight.valid:
             _report_preflight_failure(self, preflight)
             return {"CANCELLED"}
         project = context.scene.adaptive_atlas
-        validation = validate_texture_output(
-            project,
-            bpy.data.images,
-            resolve_path=bpy.path.abspath,
-        )
+        validation = preflight.texture_output
         if not validation.valid:
             self.report({"ERROR"}, validation.message)
             return {"CANCELLED"}
@@ -640,10 +771,40 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
         if not project.initialized or not project.region_state_json:
             self.report({"ERROR"}, "Initialize the Atlas layout first.")
             return {"CANCELLED"}
-        preflight = _complete_preflight(context.scene, phase="EXPORT")
+        preflight_key = _export_preflight_key(context.scene)
+        preflight = None
+        if getattr(self, "_complete_preflight_key", None) == preflight_key:
+            preflight = getattr(self, "_complete_preflight_report", None)
+        if preflight is None:
+            preflight = _complete_preflight(context.scene, phase="EXPORT")
         if not preflight.valid:
             _report_preflight_failure(self, preflight)
             return {"CANCELLED"}
+        window_manager = context.window_manager
+        workspace = getattr(context, "workspace", None)
+        progress_begin = getattr(window_manager, "progress_begin", None)
+        progress_update = getattr(window_manager, "progress_update", None)
+        progress_end = getattr(window_manager, "progress_end", None)
+        status_text_set = getattr(workspace, "status_text_set", None)
+        try:
+            if callable(progress_begin):
+                progress_begin(0, 100)
+            if callable(status_text_set):
+                status_text_set("Adaptive Atlas: saving generated maps…")
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            pass
+
+        def update_progress(done, total, label):
+            try:
+                if callable(progress_update):
+                    progress_update(100.0 * done / max(1, total))
+                if callable(status_text_set):
+                    status_text_set(
+                        f"Adaptive Atlas: {label} ({done}/{max(1, total)})"
+                    )
+            except (AttributeError, ReferenceError, RuntimeError, TypeError):
+                pass
+
         try:
             with preserve_blender_state(context):
                 result = save_generated_maps(
@@ -654,10 +815,19 @@ class ADAPTIVEATLAS_OT_save_generated_maps(bpy.types.Operator):
                         project.output_overwrite_policy == "OVERWRITE"
                         or self.confirmed_overwrite
                     ),
+                    progress_callback=update_progress,
                 )
         except Exception as error:
             self.report({"ERROR"}, f"Could not save Atlas textures safely: {error}")
             return {"CANCELLED"}
+        finally:
+            try:
+                if callable(progress_end):
+                    progress_end()
+                if callable(status_text_set):
+                    status_text_set(None)
+            except (AttributeError, ReferenceError, RuntimeError, TypeError):
+                pass
         self.report({"INFO"} if result.success else {"ERROR"}, result.message)
         return {"FINISHED"} if result.success else {"CANCELLED"}
 
@@ -719,6 +889,14 @@ class ADAPTIVEATLAS_OT_complete_preflight(bpy.types.Operator):
         default="",
         options={"HIDDEN", "SKIP_SAVE"},
     )
+    result_items: CollectionProperty(
+        type=ADAPTIVEATLAS_PG_preflight_display_item,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    result_index: IntProperty(
+        default=0,
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
 
     def _inspect(self, context):
         migrated, message = migrate_project_schema(context.scene)
@@ -737,6 +915,27 @@ class ADAPTIVEATLAS_OT_complete_preflight(bpy.types.Operator):
 
     def invoke(self, context, _event):
         self._inspect(context)
+        details = tuple(json.loads(self.details or "[]"))
+        rows = []
+        if not details:
+            rows.append(("All six preflight categories passed.", "PASS", "RESULT"))
+        else:
+            by_category = {
+                category: tuple(item for item in details if item[0] == category)
+                for category in PREFLIGHT_CATEGORIES
+            }
+            for category in PREFLIGHT_CATEGORIES:
+                rows.append((category.title(), "INFO", "HEADER"))
+                category_details = by_category[category]
+                if not category_details:
+                    rows.append(("Passed", "PASS", "RESULT"))
+                    continue
+                rows.extend(
+                    (message, severity, "ISSUE")
+                    for _category, severity, message in category_details
+                )
+        _replace_display_items(self.result_items, rows)
+        self.result_index = 0
         return context.window_manager.invoke_props_dialog(
             self,
             width=700,
@@ -752,37 +951,23 @@ class ADAPTIVEATLAS_OT_complete_preflight(bpy.types.Operator):
             text=self.summary,
             icon="CHECKMARK" if self.passed else "ERROR",
         )
-        details = tuple(json.loads(self.details or "[]"))
-        if not details:
-            layout.label(text="All six preflight categories passed.")
-            return
-        by_category = {
-            category: tuple(item for item in details if item[0] == category)
-            for category in PREFLIGHT_CATEGORIES
-        }
-        for category in PREFLIGHT_CATEGORIES:
-            box = layout.box()
-            box.label(text=category.title())
-            category_details = by_category[category]
-            if not category_details:
-                box.label(text="Passed", icon="CHECKMARK")
-                continue
-            for _category, severity, message in category_details:
-                row = box.row()
-                row.alert = severity == "ERROR"
-                row.label(
-                    text=message,
-                    icon="ERROR" if severity == "ERROR" else "INFO",
-                )
+        _draw_scrollable_results(
+            layout,
+            self,
+            "result_items",
+            "result_index",
+        )
 
     def execute(self, context):
-        self._inspect(context)
+        del context
         level = {"INFO"} if self.passed else {"ERROR"}
         self.report(level, self.summary)
         return {"FINISHED"} if self.passed else {"CANCELLED"}
 
 
 IMAGE_OPERATOR_CLASSES = (
+    ADAPTIVEATLAS_PG_preflight_display_item,
+    ADAPTIVEATLAS_UL_preflight_results,
     ADAPTIVEATLAS_OT_set_output_enabled,
     ADAPTIVEATLAS_OT_create_destination_images,
     ADAPTIVEATLAS_OT_generate_atlas_textures,

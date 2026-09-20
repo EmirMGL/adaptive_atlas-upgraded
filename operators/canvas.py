@@ -10,6 +10,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty
 
 from ..core.allocation_models import NodeState
+from ..core.runtime_cache import runtime_cache_epoch
 from ..editor import (
     AtlasCanvasController,
     BlenderRegionBridge,
@@ -39,8 +40,9 @@ from ..editor.messages import MESSAGE_PAGE_SIZE
 from .allocation import (
     inspect_pack_scope,
     reconcile_scene_allocations,
-    run_scene_pack_result,
+    run_scene_pack_with_feedback,
     set_objects_free,
+    set_objects_locked,
 )
 
 
@@ -562,7 +564,11 @@ def notify_canvas_data_changed(scene) -> None:
             continue
         if same_scene:
             try:
-                operator._snapshot = None
+                invalidate = getattr(operator, "_invalidate_snapshot", None)
+                if callable(invalidate):
+                    invalidate()
+                else:
+                    operator._snapshot = None
                 operator._area.tag_redraw()
             except (AttributeError, ReferenceError, RuntimeError):
                 _forget_canvas_operator(operator)
@@ -583,8 +589,22 @@ def _selected_view_layer_objects(view_layer) -> tuple:
     return tuple(selected)
 
 
-def _selection_signature(view_layer) -> tuple[int, tuple[int, ...]]:
-    selected = _selected_view_layer_objects(view_layer)
+def _selected_context_objects(context) -> tuple:
+    """Use Blender's maintained selection collection without scanning a ViewLayer."""
+    try:
+        return tuple(context.selected_objects)
+    except (AttributeError, ReferenceError, RuntimeError, TypeError):
+        return _selected_view_layer_objects(context.view_layer)
+
+
+def _selection_signature(
+    view_layer,
+    selected_objects=None,
+) -> tuple[int, tuple[int, ...]]:
+    selected = (
+        _selected_view_layer_objects(view_layer)
+        if selected_objects is None else tuple(selected_objects)
+    )
     active = view_layer.objects.active
     if not any(obj is active for obj in selected):
         active = None
@@ -597,6 +617,34 @@ def _selection_signature(view_layer) -> tuple[int, tuple[int, ...]]:
             )
         ),
     )
+
+
+def _scene_owner_signature(scene) -> tuple:
+    """Return a lightweight allocation-owner signature for deletion polling."""
+    signature = []
+    try:
+        objects = tuple(scene.objects)
+    except (AttributeError, ReferenceError, RuntimeError, TypeError):
+        return ()
+    for obj in objects:
+        try:
+            data = getattr(obj, "adaptive_atlas", None)
+            owner = "" if data is None else str(data.allocation_id or "").strip()
+            if not owner and not bool(getattr(data, "enabled", False)):
+                continue
+            signature.append((
+                _pointer(obj),
+                str(getattr(obj, "name", "")),
+                str(getattr(obj, "type", "")),
+                bool(getattr(data, "enabled", False)),
+                str(getattr(data, "allocation_state", "")),
+                owner,
+                str(getattr(data, "assigned_region_id", "")),
+                bool(getattr(data, "locked", False)),
+            ))
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            continue
+    return tuple(signature)
 
 
 def _double_click_seconds(context) -> float:
@@ -896,10 +944,43 @@ def _draw_selection_presentation(
         )
 
 
-def _draw_canvas_snapshot(snapshot, scene, preferences=None) -> None:
+def _draw_canvas_snapshot(
+    snapshot,
+    scene,
+    preferences=None,
+    *,
+    batch_cache=None,
+) -> None:
     import blf
     import gpu
-    from gpu_extras.batch import batch_for_shader
+    from gpu_extras.batch import batch_for_shader as create_batch_for_shader
+
+    def batch_for_shader(shader, primitive, content, *, indices=None):
+        if batch_cache is None:
+            return create_batch_for_shader(
+                shader,
+                primitive,
+                content,
+                indices=indices,
+            )
+        key = (
+            primitive,
+            tuple(
+                (name, tuple(tuple(value) for value in values))
+                for name, values in sorted(content.items())
+            ),
+            None if indices is None else tuple(tuple(item) for item in indices),
+        )
+        batch = batch_cache.get(key)
+        if batch is None:
+            batch = create_batch_for_shader(
+                shader,
+                primitive,
+                content,
+                indices=indices,
+            )
+            batch_cache[key] = batch
+        return batch
 
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     previous_blend = gpu.state.blend_get()
@@ -1357,11 +1438,26 @@ class ADAPTIVEATLAS_OT_canvas_action(bpy.types.Operator):
                 _selected_view_layer_objects(context.view_layer),
             )
             result = controller.apply_project_action_result(success, message)
-        elif self.action in {"ASSIGN", "LOCK", "UNLOCK"}:
+        elif self.action == "ASSIGN":
             result = controller.perform_selected_allocation_action(
                 self.action,
                 active_object=context.view_layer.objects.active,
             )
+        elif self.action in {"LOCK", "UNLOCK"}:
+            selected = tuple(
+                obj
+                for obj in _selected_context_objects(context)
+                if getattr(obj, "type", None) == "MESH"
+                and bool(getattr(getattr(obj, "adaptive_atlas", None), "enabled", False))
+                and str(getattr(obj.adaptive_atlas, "allocation_state", ""))
+                == "ALLOCATED"
+            )
+            success, message = set_objects_locked(
+                context.scene,
+                selected,
+                self.action == "LOCK",
+            )
+            result = controller.apply_project_action_result(success, message)
         elif self.action == "SPLIT":
             result = controller.split_selected()
         elif self.action == "MERGE":
@@ -1372,8 +1468,8 @@ class ADAPTIVEATLAS_OT_canvas_action(bpy.types.Operator):
                 if self.action == "PACK_ALL"
                 else _selected_view_layer_objects(context.view_layer)
             )
-            pack_result = run_scene_pack_result(
-                context.scene,
+            pack_result = run_scene_pack_with_feedback(
+                context,
                 scope_objects=scope,
                 include_manual=bool(self.include_manual),
             )
@@ -1431,7 +1527,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
     """Own one navigable canvas in the exact invoking 3D View region."""
 
     bl_idname = "adaptive_atlas.canvas_modal"
-    bl_label = "Adaptive Atlas Canvas"
+    bl_label = "Atlas Editor"
     bl_options = {"INTERNAL"}
 
     _running = False
@@ -1447,6 +1543,10 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
     _timer = None
     _window_manager = None
     _last_selection_signature = (0, ())
+    _last_owner_signature = ()
+    _last_runtime_epoch = -1
+    _snapshot_key = None
+    _gpu_batch_cache = None
     _suspended = False
     _last_left_press_time = 0.0
     _last_left_press_region_id = ""
@@ -1493,34 +1593,61 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
             self._key,
         )
 
+    def _invalidate_snapshot(self) -> None:
+        self._snapshot = None
+        self._snapshot_key = None
+        if self._gpu_batch_cache is not None:
+            self._gpu_batch_cache.clear()
+
+    def _current_snapshot_key(self, context, geometry, message_panel_side):
+        state = get_editor_state(context.scene)
+        return (
+            state.refresh_revision,
+            int(context.region.width),
+            int(context.region.height),
+            None if geometry is None else (
+                geometry.x,
+                geometry.y,
+                geometry.width,
+                geometry.height,
+            ),
+            str(message_panel_side),
+            self._last_selection_signature,
+        )
+
     def _refresh_snapshot(self, context):
         scene = context.scene
         view_layer = context.view_layer
-        reconciled, message = reconcile_scene_allocations(scene)
-        if not reconciled:
-            state = get_editor_state(scene)
-            state.status_message = message
-            state.status_severity = "ERROR"
         controller = AtlasCanvasController(
             scene,
             get_editor_state(scene),
         )
-        selected_objects = _selected_view_layer_objects(view_layer)
+        preferences = get_addon_preferences(context)
+        geometry = _preferred_geometry(context)
+        message_panel_side = getattr(preferences, "message_panel_side", "RIGHT")
+        snapshot_key = self._current_snapshot_key(
+            context,
+            geometry,
+            message_panel_side,
+        )
+        if self._snapshot is not None and self._snapshot_key == snapshot_key:
+            return controller, self._snapshot
+        selected_objects = _selected_context_objects(context)
         active_object = view_layer.objects.active
         if not any(obj is active_object for obj in selected_objects):
             active_object = None
-        preferences = get_addon_preferences(context)
         self._snapshot = controller.snapshot(
             context.region.width,
             context.region.height,
             active_object=active_object,
             selected_objects=selected_objects,
-            geometry=_preferred_geometry(context),
-            message_panel_side=getattr(
-                preferences,
-                "message_panel_side",
-                "RIGHT",
-            ),
+            geometry=geometry,
+            message_panel_side=message_panel_side,
+        )
+        self._snapshot_key = self._current_snapshot_key(
+            context,
+            geometry,
+            message_panel_side,
         )
         return controller, self._snapshot
 
@@ -1546,6 +1673,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
                 snapshot,
                 context.scene,
                 get_addon_preferences(context),
+                batch_cache=self._gpu_batch_cache,
             )
         except (RegionBridgeError, ValueError, ReferenceError):
             if not _canvas_operator_is_live(self):
@@ -1589,6 +1717,11 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         self._window_manager = None
         self._interaction_mode = ""
         self._interaction_start_geometry = None
+        self._snapshot = None
+        self._snapshot_key = None
+        if self._gpu_batch_cache is not None:
+            self._gpu_batch_cache.clear()
+        self._gpu_batch_cache = None
         if owns_runtime and not preserve_session:
             _CANVAS_HISTORY_SESSIONS.pop(key, None)
         if owns_runtime and not preserve_session:
@@ -1626,9 +1759,20 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         self._area = context.area
         self._scene_name = str(getattr(context.scene, "name", ""))
         self._scene_pointer = _pointer(context.scene)
+        reconciled, message = reconcile_scene_allocations(context.scene)
+        if not reconciled:
+            state = get_editor_state(context.scene)
+            state.status_message = message
+            state.status_severity = "ERROR"
+        selected_objects = _selected_context_objects(context)
         self._last_selection_signature = _selection_signature(
-            context.view_layer
+            context.view_layer,
+            selected_objects,
         )
+        self._last_owner_signature = _scene_owner_signature(context.scene)
+        self._last_runtime_epoch = runtime_cache_epoch()
+        self._snapshot_key = None
+        self._gpu_batch_cache = {}
         self._last_left_press_time = 0.0
         self._last_left_press_region_id = ""
         self._last_double_action_time = 0.0
@@ -1650,7 +1794,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
             return {"CANCELLED"}
         try:
             self._timer = context.window_manager.event_timer_add(
-                0.2,
+                0.5,
                 window=context.window,
             )
         except (ReferenceError, RuntimeError, ValueError) as error:
@@ -1750,7 +1894,7 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
                 context.region.height,
             )
         _store_geometry(context, candidate)
-        self._snapshot = None
+        self._invalidate_snapshot()
         context.area.tag_redraw()
 
     def _modal_impl(self, context, event):
@@ -1793,15 +1937,38 @@ class ADAPTIVEATLAS_OT_canvas_modal(bpy.types.Operator):
         # Resolve the current ViewLayer only after history synchronization and
         # exact context ownership checks. Never poll a retained pre-undo layer.
         view_layer = context.view_layer
-        selection_signature = _selection_signature(view_layer)
-        if selection_signature != self._last_selection_signature:
-            self._last_selection_signature = selection_signature
-            self._snapshot = None
-            get_editor_state(context.scene).request_refresh()
-            try:
-                context.area.tag_redraw()
-            except (AttributeError, ReferenceError):
-                pass
+        if event.type == "TIMER":
+            changed = False
+            selected_objects = _selected_context_objects(context)
+            selection_signature = _selection_signature(
+                view_layer,
+                selected_objects,
+            )
+            if selection_signature != self._last_selection_signature:
+                self._last_selection_signature = selection_signature
+                get_editor_state(context.scene).request_refresh()
+                changed = True
+
+            current_runtime_epoch = runtime_cache_epoch()
+            if current_runtime_epoch != self._last_runtime_epoch:
+                self._last_runtime_epoch = current_runtime_epoch
+                owner_signature = _scene_owner_signature(context.scene)
+                if owner_signature != self._last_owner_signature:
+                    reconciled, message = reconcile_scene_allocations(context.scene)
+                    self._last_owner_signature = _scene_owner_signature(context.scene)
+                    if not reconciled:
+                        state = get_editor_state(context.scene)
+                        state.status_message = message
+                        state.status_severity = "ERROR"
+                        state.request_refresh()
+                    changed = True
+            if changed:
+                self._invalidate_snapshot()
+                try:
+                    context.area.tag_redraw()
+                except (AttributeError, ReferenceError):
+                    pass
+            return {"RUNNING_MODAL"}
 
         try:
             controller, snapshot = self._refresh_snapshot(context)

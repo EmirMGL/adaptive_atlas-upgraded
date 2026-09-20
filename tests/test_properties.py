@@ -61,6 +61,10 @@ class _Panel:
     pass
 
 
+class _UIList:
+    pass
+
+
 class _AddonPreferences:
     pass
 
@@ -119,6 +123,7 @@ class PropertyModelTests(unittest.TestCase):
         bpy_props = ModuleType("bpy.props")
         for property_name in (
             "BoolProperty",
+            "CollectionProperty",
             "EnumProperty",
             "FloatProperty",
             "FloatVectorProperty",
@@ -179,6 +184,7 @@ class PropertyModelTests(unittest.TestCase):
             Operator=_Operator,
             Menu=_Menu,
             Panel=_Panel,
+            UIList=_UIList,
             AddonPreferences=_AddonPreferences,
             Scene=_Scene,
             Object=_Object,
@@ -1080,6 +1086,50 @@ class PropertyModelTests(unittest.TestCase):
             self.assertEqual(3, area.redraws)
         finally:
             canvas_module._ACTIVE_CANVASES.pop(canvas_key, None)
+
+    def test_atlas_editor_and_quick_pie_lock_full_selected_object_set(self):
+        self.extension.register()
+        objects = [_Object("Lock A"), _Object("Lock B")]
+        scene = _Scene()
+        scene.objects = objects
+        for obj in objects:
+            obj.adaptive_atlas.enabled = True
+            obj.adaptive_atlas.requested_resolution = 128
+
+        allocation_module = importlib.import_module(
+            "adaptive_atlas.operators.allocation"
+        )
+        canvas_module = importlib.import_module("adaptive_atlas.operators.canvas")
+        self.assertTrue(allocation_module.run_scene_pack(scene)[0])
+        layer_objects = _LayerObjects(objects)
+        layer_objects.active = objects[0]
+        context = SimpleNamespace(
+            scene=scene,
+            selected_objects=objects,
+            view_layer=SimpleNamespace(objects=layer_objects),
+        )
+
+        # Quick Pie routes Lock Selected through the batch lock operator.
+        quick_pie_lock = allocation_module.ADAPTIVEATLAS_OT_lock_selected()
+        self.assertEqual({"FINISHED"}, quick_pie_lock.execute(context))
+        self.assertTrue(all(obj.adaptive_atlas.locked for obj in objects))
+        self.assertTrue(
+            allocation_module.set_objects_locked(scene, objects, False)[0]
+        )
+
+        # Atlas Editor routes Lock through canvas_action with the same set.
+        editor_lock = canvas_module.ADAPTIVEATLAS_OT_canvas_action()
+        editor_lock.action = "LOCK"
+        editor_lock.include_manual = False
+        self.assertEqual({"FINISHED"}, editor_lock.execute(context))
+        self.assertTrue(all(obj.adaptive_atlas.locked for obj in objects))
+        allocator = importlib.import_module(
+            "adaptive_atlas.core.allocator"
+        ).HierarchicalAtlasAllocator.from_json(scene.adaptive_atlas.region_state_json)
+        self.assertTrue(all(
+            allocator.find_node(obj.adaptive_atlas.allocation_id).locked
+            for obj in objects
+        ))
 
     def test_canvas_recreates_one_interactive_session_after_repeated_workspace_switches(self):
         self.extension.register()

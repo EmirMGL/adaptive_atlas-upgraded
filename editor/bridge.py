@@ -75,6 +75,9 @@ class BlenderRegionBridge:
         if scene is None or not hasattr(scene, "adaptive_atlas"):
             raise RegionBridgeError("Scene has no Adaptive Atlas project data.")
         self._scene = scene
+        self._cached_serialized = None
+        self._cached_allocator = None
+        self._owners_by_uuid = None
 
     @property
     def _project(self):
@@ -87,12 +90,17 @@ class BlenderRegionBridge:
             raise RegionBridgeError(
                 "Atlas region state is not initialized; initialize or pack first."
             )
-        try:
-            allocator = HierarchicalAtlasAllocator.from_json(serialized)
-        except (TypeError, ValueError) as error:
-            raise RegionBridgeError(
-                f"Stored atlas region state is invalid: {error}"
-            ) from error
+        if serialized == self._cached_serialized and self._cached_allocator is not None:
+            allocator = self._cached_allocator
+        else:
+            try:
+                allocator = HierarchicalAtlasAllocator.from_json(serialized)
+            except (TypeError, ValueError) as error:
+                raise RegionBridgeError(
+                    f"Stored atlas region state is invalid: {error}"
+                ) from error
+            self._cached_serialized = serialized
+            self._cached_allocator = allocator
 
         expected = (
             project.atlas_size,
@@ -205,15 +213,18 @@ class BlenderRegionBridge:
         owner_uuid = owner_uuid.strip()
         if not owner_uuid:
             return None
-        matches = [
-            obj
-            for obj in self._scene.objects
-            if (
-                getattr(obj, "type", None) == "MESH"
-                and hasattr(obj, "adaptive_atlas")
-                and obj.adaptive_atlas.allocation_id.strip() == owner_uuid
-            )
-        ]
+        if self._owners_by_uuid is None:
+            owners = {}
+            for obj in self._scene.objects:
+                if getattr(obj, "type", None) != "MESH" or not hasattr(
+                    obj, "adaptive_atlas"
+                ):
+                    continue
+                key = str(obj.adaptive_atlas.allocation_id or "").strip()
+                if key:
+                    owners.setdefault(key, []).append(obj)
+            self._owners_by_uuid = owners
+        matches = self._owners_by_uuid.get(owner_uuid, ())
         return matches[0] if len(matches) == 1 else None
 
     def resolve_object_to_region(self, obj) -> RegionRecord | None:
@@ -370,6 +381,9 @@ class BlenderRegionBridge:
         project = self._project
         project.region_state_json = allocator.to_json()
         project.region_state_version = REGION_STATE_VERSION
+        self._cached_serialized = project.region_state_json
+        self._cached_allocator = allocator
+        self._owners_by_uuid = None
 
     @staticmethod
     def _failure(region_id: str, message: str) -> BridgeActionResult:
@@ -392,7 +406,7 @@ class BlenderRegionBridge:
         )
 
     def split_region(self, region_id: str) -> BridgeActionResult:
-        allocator = self._load_allocator()
+        allocator = self._load_allocator().clone()
         result = allocator.split_region(region_id)
         outcome = self._from_operation(result, "Region split.")
         if outcome.success:
@@ -400,7 +414,7 @@ class BlenderRegionBridge:
         return outcome
 
     def merge_region(self, region_id: str) -> BridgeActionResult:
-        allocator = self._load_allocator()
+        allocator = self._load_allocator().clone()
         result = allocator.merge_region(region_id)
         outcome = self._from_operation(result, "Region merged.")
         if outcome.success:
@@ -446,7 +460,7 @@ class BlenderRegionBridge:
         hint_y: int | None = None,
     ) -> BridgeActionResult:
         """Validate resolution-aware placement without changing project data."""
-        allocator = self._load_allocator()
+        allocator = self._load_allocator().clone()
         target = allocator.find_region(target_region_id)
         if target is None:
             return self._failure(target_region_id, "Target region does not exist.")
@@ -554,7 +568,7 @@ class BlenderRegionBridge:
         if not validation.success:
             return validation
 
-        allocator = self._load_allocator()
+        allocator = self._load_allocator().clone()
         data = obj.adaptive_atlas
         owner_uuid = data.allocation_id.strip() or uuid.uuid4().hex
         owned_regions = allocator.find_owner_regions(owner_uuid)
@@ -682,7 +696,7 @@ class BlenderRegionBridge:
         region_id: str,
         locked: bool,
     ) -> BridgeActionResult:
-        allocator = self._load_allocator()
+        allocator = self._load_allocator().clone()
         node = allocator.find_region(region_id)
         owner_uuid = "" if node is None else (node.allocation_id or "")
         owner = self.resolve_uuid_to_object(owner_uuid)
@@ -721,7 +735,7 @@ class BlenderRegionBridge:
         return self.set_region_locked(region_id, False)
 
     def free_region(self, region_id: str) -> BridgeActionResult:
-        allocator = self._load_allocator()
+        allocator = self._load_allocator().clone()
         node = allocator.find_region(region_id)
         owner_uuid = "" if node is None else (node.allocation_id or "")
         owner = self.resolve_uuid_to_object(owner_uuid)

@@ -1,4 +1,4 @@
-"""Deterministic, transactional AdaptiveAtlasUV regeneration for 0.3.4."""
+"""Deterministic, transactional AdaptiveAtlasUV regeneration."""
 
 from __future__ import annotations
 

@@ -15,7 +15,7 @@ def validate_project_settings(
 ) -> list[str]:
     """Return project-grid errors without silently correcting any setting.
 
-    The two-argument form is retained for the 0.2.0 API and treats the atlas
+    The two-argument form is retained for older callers and treats the atlas
     root as the default cell size.
     """
     if minimum_cell_size is None:

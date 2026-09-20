@@ -101,8 +101,9 @@ def validate_atlas_project(
     *,
     allow_legacy_modes: bool = False,
     allow_legacy_resolution: bool = False,
+    allocator: HierarchicalAtlasAllocator | None = None,
 ) -> AtlasValidationReport:
-    """Validate hierarchy plus the object metadata contract for milestone 0.2.9."""
+    """Validate the hierarchy and object allocation metadata."""
     issues: list[ValidationIssue] = []
     project = scene.adaptive_atlas
     for message in validate_project_settings(
@@ -112,9 +113,8 @@ def validate_atlas_project(
     ):
         issues.append(ValidationIssue("PROJECT_SETTINGS", message))
 
-    allocator = None
     serialized = str(getattr(project, "region_state_json", "") or "")
-    if serialized:
+    if serialized and allocator is None:
         try:
             allocator = HierarchicalAtlasAllocator.from_json(serialized)
         except (TypeError, ValueError) as error:
@@ -144,6 +144,26 @@ def validate_atlas_project(
                 )
             for message in allocator.validate_invariants():
                 issues.append(ValidationIssue("REGION_HIERARCHY", message))
+    elif serialized and allocator is not None:
+        expected = (
+            int(project.atlas_size),
+            int(project.default_cell_size),
+            int(project.minimum_region_size),
+        )
+        actual = (
+            allocator.atlas_size,
+            allocator.default_cell_size,
+            allocator.minimum_size,
+        )
+        if actual != expected:
+            issues.append(
+                ValidationIssue(
+                    "PROJECT_HIERARCHY_MISMATCH",
+                    "Stored hierarchy dimensions do not match project settings.",
+                )
+            )
+        for message in allocator.validate_invariants():
+            issues.append(ValidationIssue("REGION_HIERARCHY", message))
     elif bool(getattr(project, "initialized", False)):
         issues.append(
             ValidationIssue(

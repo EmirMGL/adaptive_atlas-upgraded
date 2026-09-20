@@ -1,11 +1,46 @@
 schema_version = "1.0.0"
 
 id = "adaptive_atlas"
-version = "0.9.3"
-name = "Adaptive Texture Atlas"
-tagline = "Plan controlled mixed-resolution texture atlas layouts"
-maintainer = "Adaptive Atlas Contributors"
+version = "1.0.0"
+name = "Adaptive Atlas"
+tagline = "Build controlled mixed-resolution texture atlases"
+maintainer = "Adaptive Atlas Contributors <adaptiveatlassupport@gmail.com>"
 type = "add-on"
 
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
+tags = ["UV", "Material", "Pipeline"]
+
+[permissions]
+files = "Save generated atlas maps to a folder chosen by the user"
+
+[build]
+paths_exclude_pattern = [
+  "/.git/",
+  "/.github/",
+  "/tests/",
+  "/scripts/",
+  "/dist/",
+  "/operators/inspector.py",
+  "__pycache__/",
+  "*.pyc",
+  "*.pyo",
+  ".pytest_cache/",
+  ".mypy_cache/",
+  ".ruff_cache/",
+  ".vscode/",
+  ".idea/",
+  ".venv/",
+  "venv/",
+  "*.egg-info/",
+  ".coverage",
+  ".DS_Store",
+  "Thumbs.db",
+  "*.zip",
+  "*.blend",
+  "*.blend1",
+  "*.tmp",
+  "*.bak",
+  "*~",
+  "*.log",
+]

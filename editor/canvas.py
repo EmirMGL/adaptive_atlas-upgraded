@@ -452,7 +452,7 @@ class AtlasCanvasController:
         )
         allocator = self.bridge._load_allocator()
         statistics = compute_atlas_statistics(allocator)
-        validation = validate_atlas_project(self.scene)
+        validation = validate_atlas_project(self.scene, allocator=allocator)
         message_center = build_message_center(
             validation.issues,
             self.state.status_message,

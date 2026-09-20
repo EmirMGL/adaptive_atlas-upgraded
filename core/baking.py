@@ -1,11 +1,11 @@
-"""Deterministic image transfer and optional ORM packing through 0.7.2.
+"""Deterministic image transfer and optional ORM packing.
 
 This module transfers compatible Image Texture pixels directly; it never calls
 Blender's render/bake operators and therefore cannot include scene lighting or
 rendered shading. The complete source image maps to the complete canonical
 owned region, matching the already-generated ``AdaptiveAtlasUV`` transform.
-Base Color image transfer remains compatible with the accepted checkpoint.
-Base Color, Roughness, Metallic, and tangent-space Normal remain supported;
+Base Color image transfer is supported. Base Color, Roughness, Metallic, and tangent-space Normal
+transfer remain supported;
 image-backed AO, Emission, and Alpha share this one transfer backend. Normal
 pixels are decoded, convention-normalized, resampled, and renormalized as
 vectors instead of being treated as ordinary RGB artwork.
@@ -31,7 +31,7 @@ from .images import (
     mark_destination_generated,
     mark_destination_saved,
 )
-from .materials import analyze_object_materials
+from .materials import cached_analyze_object_materials
 from .uv_generation import (
     ADAPTIVE_ATLAS_UV_NAME,
     UVGenerationError,
@@ -179,6 +179,7 @@ class AtlasTextureGenerationResult:
     missing_sources: tuple[MissingTextureSource, ...] = ()
     confirmation_required: bool = False
     generated_channels: tuple[str, ...] = ()
+    unchanged_channels: tuple[str, ...] = ()
 
     @property
     def transferred_count(self) -> int:
@@ -218,7 +219,7 @@ class TextureOutputValidationResult:
     saveable_channels: tuple[str, ...] = ()
 
 
-# Accepted 0.5.0 public names remain valid for existing callers and tests.
+# Keep earlier public aliases valid for existing callers and projects.
 BaseColorTransferPlan = TextureTransferPlan
 PreparedBaseColorRegion = PreparedTextureRegion
 MissingBaseColorSource = MissingTextureSource
@@ -453,7 +454,7 @@ def _transfer_channel(channel: str) -> TransferChannelDefinition:
         return TRANSFER_CHANNELS[str(channel)]
     except KeyError as error:
         raise TextureTransferError(
-            f"Texture channel '{channel}' is not supported by this milestone."
+            f"Texture channel '{channel}' is not supported."
         ) from error
 
 
@@ -470,10 +471,18 @@ def _validate_adaptive_atlas_uv(
         raise error_type(str(error)) from error
 
 
-def _channel_source_for_object(obj, definition: TransferChannelDefinition):
+def _channel_source_for_object(
+    obj,
+    definition: TransferChannelDefinition,
+    material_analysis=None,
+):
     error_type = definition.error_type
     name = str(getattr(obj, "name", "<unnamed>"))
-    records = analyze_object_materials(obj).records_for_channel(definition.channel)
+    analysis = (
+        cached_analyze_object_materials(obj)
+        if material_analysis is None else material_analysis
+    )
+    records = analysis.records_for_channel(definition.channel)
     if not records:
         raise error_type(
             f"Object '{name}' has no {definition.label} material analysis record."
@@ -546,7 +555,7 @@ def _orm_fallback_for_object(obj, channel: str) -> tuple[float | None, str]:
     """Resolve one safe per-object scalar when an ORM image source is absent."""
     if channel not in ORM_SOURCE_CHANNELS:
         return None, ""
-    records = analyze_object_materials(obj).records_for_channel(channel)
+    records = cached_analyze_object_materials(obj).records_for_channel(channel)
     if not records or any(record.supported for record in records):
         return None, ""
     values = tuple(getattr(record, "constant_value", None) for record in records)
@@ -629,6 +638,10 @@ def inspect_texture_transfer(
     project,
     objects: Iterable[object],
     channel: str,
+    *,
+    material_analyses: dict[int, object] | None = None,
+    validated_uv_objects: set[int] | None = None,
+    validated_allocation_scopes: set[tuple] | None = None,
 ) -> TextureTransferPreflight:
     """Preflight every allocation and classify source absence without mutation."""
     definition = _transfer_channel(channel)
@@ -676,7 +689,11 @@ def inspect_texture_transfer(
         allocations.append((name, x, y, width))
 
         try:
-            image, record = _channel_source_for_object(obj, definition)
+            image, record = _channel_source_for_object(
+                obj,
+                definition,
+                None if material_analyses is None else material_analyses.get(id(obj)),
+            )
         except error_type as error:
             fallback_value, fallback_source = _orm_fallback_for_object(
                 obj, definition.channel
@@ -698,7 +715,11 @@ def inspect_texture_transfer(
         # Missing-source objects are deliberately skipped and therefore do not
         # need transfer UVs. Every object that contributes pixels still must
         # match the current canonical allocation exactly.
-        _validate_adaptive_atlas_uv(obj, atlas_size, definition)
+        object_identity = id(obj)
+        if validated_uv_objects is None or object_identity not in validated_uv_objects:
+            _validate_adaptive_atlas_uv(obj, atlas_size, definition)
+            if validated_uv_objects is not None:
+                validated_uv_objects.add(object_identity)
         source_width, source_height = record.image_size
         plans.append(TextureTransferPlan(
             object_name=name,
@@ -733,20 +754,29 @@ def inspect_texture_transfer(
         )
 
     allocations.sort(key=lambda item: (item[2], item[1], item[3], item[0]))
-    for index, first in enumerate(allocations):
-        first_name, first_x, first_y, first_size = first
-        for second in allocations[index + 1:]:
-            second_name, second_x, second_y, second_size = second
-            separated = (
-                first_x + first_size <= second_x
-                or second_x + second_size <= first_x
-                or first_y + first_size <= second_y
-                or second_y + second_size <= first_y
-            )
-            if not separated:
-                raise error_type(
-                    f"{definition.label} regions overlap for '{first_name}' and '{second_name}'."
+    allocation_scope = tuple(allocations)
+    if (
+        validated_allocation_scopes is None
+        or allocation_scope not in validated_allocation_scopes
+    ):
+        for index, first in enumerate(allocations):
+            first_name, first_x, first_y, first_size = first
+            for second in allocations[index + 1:]:
+                second_name, second_x, second_y, second_size = second
+                # The list is y-sorted, so no later rectangle can overlap once
+                # its lower edge reaches this rectangle's upper edge.
+                if second_y >= first_y + first_size:
+                    break
+                separated = (
+                    first_x + first_size <= second_x
+                    or second_x + second_size <= first_x
                 )
+                if not separated:
+                    raise error_type(
+                        f"{definition.label} regions overlap for '{first_name}' and '{second_name}'."
+                    )
+        if validated_allocation_scopes is not None:
+            validated_allocation_scopes.add(allocation_scope)
 
     plans.sort(
         key=lambda plan: (
@@ -810,10 +840,25 @@ def inspect_selected_texture_transfers(
     project,
     objects: Iterable[object],
     channels: Iterable[str],
+    *,
+    material_analyses: dict[int, object] | None = None,
 ) -> tuple[TextureTransferPreflight, ...]:
     objects = tuple(objects)
+    if material_analyses is None:
+        material_analyses = {
+            id(obj): cached_analyze_object_materials(obj) for obj in objects
+        }
+    validated_uv_objects: set[int] = set()
+    validated_allocation_scopes: set[tuple] = set()
     return tuple(
-        inspect_texture_transfer(project, objects, channel)
+        inspect_texture_transfer(
+            project,
+            objects,
+            channel,
+            material_analyses=material_analyses,
+            validated_uv_objects=validated_uv_objects,
+            validated_allocation_scopes=validated_allocation_scopes,
+        )
         for channel in channels
     )
 
@@ -917,19 +962,49 @@ def _prepared_channel_pixels(
 
 def prepare_texture_regions(
     plans: Iterable[TextureTransferPlan],
+    *,
+    source_pixel_cache: dict | None = None,
+    resample_cache: dict | None = None,
+    progress_callback=None,
 ) -> tuple[PreparedTextureRegion, ...]:
     """Read and resample every source before any destination is changed."""
+    source_pixel_cache = {} if source_pixel_cache is None else source_pixel_cache
+    resample_cache = {} if resample_cache is None else resample_cache
+    plans = tuple(plans)
     prepared = []
-    for plan in plans:
-        source = _read_rgba_pixels(
-            plan.source_image,
+    for index, plan in enumerate(plans):
+        source_key = (
+            _image_identity(plan.source_image),
             plan.source_width,
             plan.source_height,
         )
+        source = source_pixel_cache.get(source_key)
+        if source is None:
+            source = _read_rgba_pixels(
+                plan.source_image,
+                plan.source_width,
+                plan.source_height,
+            )
+            source_pixel_cache[source_key] = source
+        resample_key = (
+            source_key,
+            plan.region_size,
+            plan.channel,
+            plan.source_output,
+            plan.normal_convention,
+            plan.normal_path,
+            plan.value_inverted,
+        )
+        pixels = resample_cache.get(resample_key)
+        if pixels is None:
+            pixels = _prepared_channel_pixels(plan, source)
+            resample_cache[resample_key] = pixels
         prepared.append(PreparedTextureRegion(
             plan,
-            _prepared_channel_pixels(plan, source),
+            pixels,
         ))
+        if progress_callback is not None:
+            progress_callback(index + 1, len(plans), plan.object_name)
     return tuple(prepared)
 
 
@@ -1162,6 +1237,10 @@ def _prepared_orm_default_regions(
 def preflight_orm_sources(
     project,
     preflights: Iterable[TextureTransferPreflight],
+    *,
+    validate_only: bool = False,
+    source_pixel_cache: dict | None = None,
+    resample_cache: dict | None = None,
 ) -> dict[str, array]:
     """Read and validate every ORM source without touching destinations."""
     preflights = tuple(preflights)
@@ -1202,10 +1281,16 @@ def preflight_orm_sources(
     metadata_by_channel = {
         metadata.channel: metadata for metadata in image_plan.channels
     }
+    source_pixel_cache = {} if source_pixel_cache is None else source_pixel_cache
+    resample_cache = {} if resample_cache is None else resample_cache
     composed = {}
     for channel in ORM_SOURCE_CHANNELS:
         preflight = by_channel[channel]
-        prepared = prepare_texture_regions(preflight.plans)
+        prepared = prepare_texture_regions(
+            preflight.plans,
+            source_pixel_cache=source_pixel_cache,
+            resample_cache=resample_cache,
+        )
         for region in prepared:
             pixels = region.pixels
             for index in range(0, len(pixels), 4):
@@ -1222,6 +1307,8 @@ def preflight_orm_sources(
                         f"ORM {region.plan.channel_label} source for object "
                         f"'{region.plan.object_name}' is not a compatible grayscale mask."
                     )
+        if validate_only:
+            continue
         composed[channel] = compose_texture_atlas(
             atlas_size=image_plan.atlas_size,
             default_fill=metadata_by_channel[channel].default_fill,
@@ -1230,6 +1317,8 @@ def preflight_orm_sources(
             ),
             channel=channel,
         )
+    if validate_only:
+        return {}
     compose_orm_atlas(composed)
     return composed
 
@@ -1375,6 +1464,8 @@ def generate_atlas_textures(
     *,
     channels: Iterable[str] | None = None,
     allow_missing_sources: bool = False,
+    preflights: Iterable[TextureTransferPreflight] | None = None,
+    progress_callback=None,
 ) -> AtlasTextureGenerationResult:
     """Generate enabled supported channels as one rollback-safe transaction."""
     objects = tuple(objects)
@@ -1401,11 +1492,28 @@ def generate_atlas_textures(
 
     destination_channels = tuple(item.output_id for item in destinations)
     try:
-        preflights = inspect_selected_texture_transfers(
-            project,
-            objects,
-            transfer_channels,
+        preflights = (
+            inspect_selected_texture_transfers(
+                project,
+                objects,
+                transfer_channels,
+            )
+            if preflights is None else tuple(preflights)
         )
+        preflight_channels = tuple(
+            (
+                preflight.plans[0].channel
+                if preflight.plans else next(
+                    (issue.channel for issue in preflight.missing_sources if issue.channel),
+                    "",
+                )
+            )
+            for preflight in preflights
+        )
+        if preflight_channels != tuple(transfer_channels):
+            raise TextureTransferError(
+                "Cached texture preflight channels no longer match the requested outputs."
+            )
         missing_sources = tuple(
             issue
             for preflight in preflights
@@ -1420,8 +1528,15 @@ def generate_atlas_textures(
             issue for issue in missing_sources
             if issue.channel in ORM_SOURCE_CHANNELS
         ) if orm_requested else ()
+        source_pixel_cache = {}
+        resample_cache = {}
         orm_channels = (
-            preflight_orm_sources(project, preflights)
+            preflight_orm_sources(
+                project,
+                preflights,
+                source_pixel_cache=source_pixel_cache,
+                resample_cache=resample_cache,
+            )
             if orm_requested else {}
         )
         standalone_channels = {
@@ -1440,22 +1555,44 @@ def generate_atlas_textures(
                 missing_sources=confirmation_missing,
                 confirmation_required=True,
             )
-        prepared_by_channel = {
-            channel: prepare_texture_regions(preflight.plans)
-            for channel, preflight in zip(transfer_channels, preflights)
-        }
+        progress_total = max(
+            1,
+            sum(len(preflight.plans) for preflight in preflights)
+            + len(transfer_channels)
+            + len(destinations),
+        )
+        progress_done = 0
+
+        def advance(label):
+            nonlocal progress_done
+            progress_done += 1
+            if progress_callback is not None:
+                progress_callback(progress_done, progress_total, label)
+
+        prepared_by_channel = {}
+        for channel, preflight in zip(transfer_channels, preflights):
+            prepared_by_channel[channel] = prepare_texture_regions(
+                preflight.plans,
+                source_pixel_cache=source_pixel_cache,
+                resample_cache=resample_cache,
+                progress_callback=lambda _done, _total, label: advance(label),
+            )
         metadata_by_channel = {
             metadata.channel: metadata for metadata in image_plan.channels
         }
-        composed_channels = {
-            channel: compose_texture_atlas(
-                atlas_size=image_plan.atlas_size,
-                default_fill=metadata_by_channel[channel].default_fill,
-                prepared_regions=prepared_by_channel[channel],
-                channel=channel,
+        composed_channels = {}
+        for channel in transfer_channels:
+            composed_channels[channel] = (
+                orm_channels[channel]
+                if channel in orm_channels
+                else compose_texture_atlas(
+                    atlas_size=image_plan.atlas_size,
+                    default_fill=metadata_by_channel[channel].default_fill,
+                    prepared_regions=prepared_by_channel[channel],
+                    channel=channel,
+                )
             )
-            for channel in transfer_channels
-        }
+            advance(channel)
         composed_by_destination = {
             destination.output_id: (
                 compose_orm_atlas(orm_channels)
@@ -1475,6 +1612,7 @@ def generate_atlas_textures(
     )
     existing_by_channel = {}
     snapshots = {}
+    was_current = {}
     try:
         for destination in destinations:
             existing = images.get(destination.image_name)
@@ -1488,6 +1626,11 @@ def generate_atlas_textures(
                     "destination cannot also be a source image.",
                 )
             if existing is not None:
+                was_current[destination.output_id] = is_current_generated_destination(
+                    existing,
+                    image_plan,
+                    destination,
+                )
                 existing_by_channel[destination.output_id] = existing
                 snapshots[destination.output_id] = (
                     _snapshot_image_configuration(existing),
@@ -1510,6 +1653,7 @@ def generate_atlas_textures(
     if not creation.success:
         return AtlasTextureGenerationResult(False, creation.message)
 
+    unchanged_channels = set()
     try:
         for destination in destinations:
             definition = (
@@ -1525,14 +1669,24 @@ def generate_atlas_textures(
                 raise definition.error_type(
                     f"{definition.label} destination is not configured as Non-Color data."
                 )
-            _write_rgba_pixels(
-                destination_image,
-                composed_by_destination[destination.output_id],
-                channel_label=definition.label,
-                error_type=definition.error_type,
-            )
+            previous = snapshots.get(destination.output_id)
+            composed = composed_by_destination[destination.output_id]
+            if previous is not None and previous[1] == composed:
+                unchanged_channels.add(destination.output_id)
+            else:
+                _write_rgba_pixels(
+                    destination_image,
+                    composed,
+                    channel_label=definition.label,
+                    error_type=definition.error_type,
+                )
+            advance(destination.output_id)
         for destination in destinations:
-            mark_destination_generated(images.get(destination.image_name))
+            if not (
+                destination.output_id in unchanged_channels
+                and was_current.get(destination.output_id, False)
+            ):
+                mark_destination_generated(images.get(destination.image_name))
     except Exception as error:
         rollback_errors = []
         for name in creation.created_names:
@@ -1600,6 +1754,11 @@ def generate_atlas_textures(
             f"{len(orm_defaulted)} missing ORM object/channel combination(s) "
             "used safe channel defaults or unlinked material values."
         )
+    if unchanged_channels:
+        message_suffixes.append(
+            f"Skipped {len(unchanged_channels)} unchanged map write"
+            f"{'s' if len(unchanged_channels) != 1 else ''}."
+        )
     skipped_suffix = (
         " " + " ".join(message_suffixes) if message_suffixes else ""
     )
@@ -1614,6 +1773,9 @@ def generate_atlas_textures(
         missing_sources,
         False,
         destination_channels,
+        tuple(
+            channel for channel in destination_channels if channel in unchanged_channels
+        ),
     )
 
 
@@ -1773,8 +1935,15 @@ def _path_collides_with_other_image(
     filepath: str,
     images,
     resolve_path,
+    path_owners=None,
 ) -> bool:
     normalized_output = os.path.normcase(filepath)
+    if path_owners is not None:
+        identity = _image_identity(image)
+        return any(
+            owner != identity
+            for owner in path_owners.get(normalized_output, ())
+        )
     for other in _iter_images(images):
         if other is image:
             continue
@@ -1791,6 +1960,25 @@ def _path_collides_with_other_image(
             if normalized_candidate == normalized_output:
                 return True
     return False
+
+
+def _image_path_owners(images, resolve_path) -> dict[str, set[int]]:
+    """Resolve every Blender image path once for multi-output validation/save."""
+    owners: dict[str, set[int]] = {}
+    for image in _iter_images(images):
+        identity = _image_identity(image)
+        for attribute in ("filepath_raw", "filepath"):
+            candidate = getattr(image, attribute, "")
+            if not candidate:
+                continue
+            try:
+                normalized = os.path.normcase(
+                    _resolved_path(candidate, resolve_path)
+                )
+            except Exception:
+                continue
+            owners.setdefault(normalized, set()).add(identity)
+    return owners
 
 
 def _save_managed_image(
@@ -1911,6 +2099,7 @@ def validate_texture_output(
         ))
 
     resolved_paths = []
+    path_owners = _image_path_owners(images, resolve_path)
     for destination in destinations:
         label = _channel_label(plan, destination.output_id)
         try:
@@ -1965,6 +2154,7 @@ def validate_texture_output(
             filepath,
             images,
             resolve_path,
+            path_owners,
         ):
             issues.append(TextureOutputValidationIssue(
                 "ERROR",
@@ -2101,6 +2291,7 @@ def save_generated_maps(
     path_exists=os.path.exists,
     make_directories=os.makedirs,
     overwrite: bool = False,
+    progress_callback=None,
 ) -> GeneratedMapsSaveResult:
     """Save current generated standalone maps; missing channels are skipped."""
     try:
@@ -2113,6 +2304,7 @@ def save_generated_maps(
 
     candidates = []
     skipped = []
+    path_owners = _image_path_owners(images, resolve_path)
     for destination in plan.destinations:
         label = _channel_label(plan, destination.output_id)
         image = images.get(destination.image_name)
@@ -2133,7 +2325,13 @@ def save_generated_maps(
                 "Choose a valid Output Directory first.",
                 skipped_channels=tuple(skipped),
             )
-        if _path_collides_with_other_image(image, filepath, images, resolve_path):
+        if _path_collides_with_other_image(
+            image,
+            filepath,
+            images,
+            resolve_path,
+            path_owners,
+        ):
             return GeneratedMapsSaveResult(
                 False,
                 f"Refusing to overwrite a source or unrelated image file: {filepath}",
@@ -2167,10 +2365,21 @@ def save_generated_maps(
 
     saved = []
     try:
-        for destination, image, filepath, _label in candidates:
+        total = len(candidates)
+        for index, (destination, image, filepath, label) in enumerate(candidates):
+            if progress_callback is not None:
+                try:
+                    progress_callback(index, total, f"Saving {label}")
+                except Exception:
+                    pass
             _save_managed_image(image, destination, filepath, make_directories)
             mark_destination_saved(image, destination, filepath)
             saved.append(filepath)
+            if progress_callback is not None:
+                try:
+                    progress_callback(index + 1, total, f"Saved {label}")
+                except Exception:
+                    pass
     except Exception as error:
         return GeneratedMapsSaveResult(
             False,
@@ -2201,7 +2410,7 @@ def save_base_color_atlas(
     make_directories=os.makedirs,
     overwrite: bool = False,
 ) -> BaseColorSaveResult:
-    """Compatibility wrapper for the accepted 0.5.0 Base Color save API."""
+    """Compatibility wrapper for the Base Color save API."""
     return save_generated_map(
         project,
         images,

@@ -217,7 +217,7 @@ class ADAPTIVEATLAS_OT_set_project_value(bpy.types.Operator):
             candidate_default_size = self.value
         elif self.setting in {"MINIMUM_REGION_SIZE", "MINIMUM_CELL_SIZE"}:
             if self.value not in CELL_SIZE_OPTIONS:
-                self.report({"ERROR"}, "Unsupported minimum allocation")
+                self.report({"ERROR"}, "Unsupported Minimum Cell Size")
                 return {"CANCELLED"}
             candidate_minimum_size = self.value
         else:

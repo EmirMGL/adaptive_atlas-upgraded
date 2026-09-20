@@ -8,14 +8,14 @@ from ..core.constants import (
     available_minimum_cell_sizes,
     available_requested_resolutions,
 )
-from ..core.materials import analyze_object_materials
+from ..core.materials import cached_analyze_object_materials
 from ..core.images import (
     CHANNEL_DEFINITIONS,
     build_atlas_image_plan,
     current_destination_unsaved_issue,
     current_generated_destination_issue,
 )
-from ..core.uv import analyze_source_uv
+from ..core.uv import cached_analyze_source_uv
 from ..editor import clear_editor_states, get_editor_state
 from ..operators.canvas import canvas_is_open
 
@@ -239,7 +239,7 @@ def _draw_output_configuration(layout, project) -> None:
 def _draw_source_uv_analysis(layout, obj) -> None:
     """Draw live read-only analysis for the active participating mesh."""
     allocation = obj.adaptive_atlas
-    analysis = analyze_source_uv(obj)
+    analysis = cached_analyze_source_uv(obj)
     box = layout.box()
     box.label(text="Source UV Analysis")
     box.prop_search(
@@ -303,7 +303,7 @@ def _draw_source_uv_analysis(layout, obj) -> None:
 
 def _draw_material_analysis(layout, obj) -> None:
     """Draw live, read-only Image Texture discovery for the active object."""
-    analysis = analyze_object_materials(obj)
+    analysis = cached_analyze_object_materials(obj)
     box = layout.box()
     box.label(text="Material Analysis", icon="MATERIAL")
 
@@ -425,8 +425,16 @@ class ADAPTIVEATLAS_MT_edit_pie(bpy.types.Menu):
         _draw_canvas_action(pie, "SPLIT", "Split Region", "ADD")
         _draw_canvas_action(pie, "MERGE", "Merge Region", "REMOVE")
         _draw_canvas_action(pie, "FREE", "Free Selected", "X")
-        _draw_canvas_action(pie, "LOCK", "Lock Selected", "LOCKED")
-        _draw_canvas_action(pie, "UNLOCK", "Unlock Selected", "UNLOCKED")
+        pie.operator(
+            "adaptive_atlas.lock_selected",
+            text="Lock Selected",
+            icon="LOCKED",
+        )
+        pie.operator(
+            "adaptive_atlas.unlock_selected",
+            text="Unlock Selected",
+            icon="UNLOCKED",
+        )
 
 
 class ADAPTIVEATLAS_MT_layout_pie(bpy.types.Menu):

@@ -366,8 +366,8 @@ class ADAPTIVEATLAS_PG_object_allocation(bpy.types.PropertyGroup):
     source_uv_layer: StringProperty(
         name="Source UV",
         description=(
-            "Explicit existing UV layer used as the source for analysis and "
-            "future AdaptiveAtlasUV regeneration"
+            "Existing UV layer used to analyze source mapping and generate "
+            "AdaptiveAtlasUV"
         ),
         default="",
     )
@@ -505,8 +505,8 @@ def migrate_project_schema(scene) -> tuple[bool, str]:
             fallback = _legacy_resolution_fallback(project)
             for obj, data in objects_and_allocations:
                 if version == 1:
-                    # 0.2.8 moved both old values during ordinary packing. Mapping
-                    # both to AUTO preserves that behavior instead of newly pinning.
+                    # Earlier projects moved both old values during ordinary
+                    # packing. Keep that behavior when migrating.
                     data.allocation_mode = "AUTO"
                 elif data.allocation_mode == "AUTOMATIC":
                     data.allocation_mode = "AUTO"

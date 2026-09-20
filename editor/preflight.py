@@ -1,4 +1,4 @@
-"""Comprehensive read-only production preflight for Adaptive Atlas 0.9.2."""
+"""Comprehensive read-only production preflight for Adaptive Atlas."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from typing import Iterable
 from ..core.allocator import HierarchicalAtlasAllocator
 from ..core.baking import (
     TextureTransferError,
-    inspect_selected_texture_transfers,
+    inspect_texture_transfer,
     preflight_orm_sources,
     validate_texture_output,
 )
 from ..core.images import CHANNEL_DEFINITIONS, ORM_SOURCE_CHANNELS
-from ..core.materials import analyze_object_materials
-from ..core.uv import analyze_source_uv
+from ..core.materials import cached_analyze_object_materials
+from ..core.uv import cached_analyze_source_uv
 from ..core.uv_generation import (
     UVGenerationError,
     validate_object_adaptive_atlas_uv,
@@ -88,6 +88,8 @@ class CompletePreflightReport:
     participating_count: int
     allocated_count: int
     required_channels: tuple[str, ...]
+    transfer_preflights: tuple = ()
+    texture_output: object | None = None
 
     @property
     def errors(self) -> tuple[CompletePreflightIssue, ...]:
@@ -236,6 +238,13 @@ def run_complete_preflight(
         if str(getattr(obj.adaptive_atlas, "allocation_state", "")) == "ALLOCATED"
     )
     channels = _required_channels(project)
+    serialized = str(getattr(project, "region_state_json", "") or "")
+    allocator = None
+    if serialized:
+        try:
+            allocator = HierarchicalAtlasAllocator.from_json(serialized)
+        except (TypeError, ValueError):
+            pass
 
     if not bool(getattr(project, "initialized", False)):
         _append(issues, "PROJECT", "ERROR", "PROJECT_NOT_INITIALIZED", "Initialize the Atlas layout first.")
@@ -250,7 +259,7 @@ def run_complete_preflight(
             "Enable at least one Output Map or the ORM Packed Map.",
         )
 
-    for item in validate_atlas_project(scene).issues:
+    for item in validate_atlas_project(scene, allocator=allocator).issues:
         _append(
             issues,
             _category_for_project_issue(item.code),
@@ -296,13 +305,6 @@ def run_complete_preflight(
                 object_name=name,
             )
 
-    allocator = None
-    serialized = str(getattr(project, "region_state_json", "") or "")
-    if serialized:
-        try:
-            allocator = HierarchicalAtlasAllocator.from_json(serialized)
-        except (TypeError, ValueError):
-            pass
     if allocator is not None:
         largest = largest_available_region_size(allocator)
         raw_free = allocator.atlas_size * allocator.atlas_size - sum(
@@ -328,9 +330,11 @@ def run_complete_preflight(
                 object_name=str(getattr(obj, "name", "<unnamed>")),
             )
 
+    material_analyses = {}
+    validated_uv_objects: set[int] = set()
     for obj in participants:
         name = str(getattr(obj, "name", "<unnamed>"))
-        uv_analysis = analyze_source_uv(obj)
+        uv_analysis = cached_analyze_source_uv(obj)
         for item in uv_analysis.issues:
             severity = "ERROR" if item.code == "OUTSIDE_01" else item.severity
             _append(
@@ -353,8 +357,11 @@ def run_complete_preflight(
                     str(error),
                     object_name=name,
                 )
+            else:
+                validated_uv_objects.add(id(obj))
 
-        material = analyze_object_materials(obj)
+        material = cached_analyze_object_materials(obj)
+        material_analyses[id(obj)] = material
         checked_images = set()
         for record in material.channels:
             if record.channel not in channels or not record.supported or record.image is None:
@@ -405,11 +412,17 @@ def run_complete_preflight(
     preflights = ()
     if allocated and channels:
         successful_preflights = []
+        validated_allocation_scopes: set[tuple] = set()
         for channel in channels:
             try:
-                channel_preflight = inspect_selected_texture_transfers(
-                    project, allocated, (channel,)
-                )[0]
+                channel_preflight = inspect_texture_transfer(
+                    project,
+                    allocated,
+                    channel,
+                    material_analyses=material_analyses,
+                    validated_uv_objects=validated_uv_objects,
+                    validated_allocation_scopes=validated_allocation_scopes,
+                )
             except TextureTransferError as error:
                 _append(
                     issues,
@@ -438,7 +451,7 @@ def run_complete_preflight(
 
     if bool(getattr(project, "packed_orm", False)) and preflights:
         try:
-            preflight_orm_sources(project, preflights)
+            preflight_orm_sources(project, preflights, validate_only=True)
         except TextureTransferError as error:
             _append(
                 issues,
@@ -476,6 +489,8 @@ def run_complete_preflight(
         participating_count=len(participants),
         allocated_count=len(allocated),
         required_channels=channels,
+        transfer_preflights=preflights,
+        texture_output=output,
     )
 
 

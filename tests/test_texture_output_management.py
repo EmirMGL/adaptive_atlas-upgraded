@@ -123,9 +123,18 @@ class TextureOutputManagementTests(unittest.TestCase):
                 unsaved_generated_channels(project, images),
             )
 
-            saved = save_generated_maps(project, images)
+            progress = []
+            saved = save_generated_maps(
+                project,
+                images,
+                progress_callback=lambda done, total, label: progress.append(
+                    (done, total, label)
+                ),
+            )
 
             self.assertTrue(saved.success, saved.message)
+            self.assertEqual((0, 2, "Saving Base Color"), progress[0])
+            self.assertEqual((2, 2, "Saved Roughness"), progress[-1])
             for output_id in ("BaseColor", "Roughness"):
                 image = images.get(f"TransferAtlas_{output_id}")
                 self.assertTrue(image[SAVED_IMAGE_KEY])

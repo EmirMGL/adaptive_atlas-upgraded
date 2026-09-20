@@ -1,4 +1,4 @@
-"""Create the shared Adaptive Atlas Principled material through 0.7.2.
+"""Create the shared Adaptive Atlas Principled material.
 
 The material consumes only current generated core-PBR destinations from the
 existing image system.  It never searches by a partial name and never falls

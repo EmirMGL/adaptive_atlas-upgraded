@@ -83,6 +83,7 @@ class OperatorTransactionTests(unittest.TestCase):
         bpy_props = ModuleType("bpy.props")
         bpy_props.EnumProperty = _fake_property
         bpy_props.BoolProperty = _fake_property
+        bpy_props.CollectionProperty = _fake_property
         bpy_props.IntProperty = _fake_property
         bpy_props.StringProperty = _fake_property
         bpy_props.FloatProperty = _fake_property
@@ -92,6 +93,7 @@ class OperatorTransactionTests(unittest.TestCase):
             Operator=_FakeOperator,
             AddonPreferences=object,
             PropertyGroup=object,
+            UIList=object,
             Scene=SimpleNamespace,
             Object=SimpleNamespace,
         )

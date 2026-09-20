@@ -1,4 +1,4 @@
-"""Transactional non-destructive Atlas output copies for milestone 0.6.2.
+"""Transactional non-destructive Atlas output copies.
 
 The source objects are only read.  A complete hidden collection is staged
 before it is linked into the scene or an existing managed output set is

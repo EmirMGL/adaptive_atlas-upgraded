@@ -14,7 +14,7 @@ class RoughnessMilestoneTests(unittest.TestCase):
         manifest = tomllib.loads(
             (REPOSITORY / "blender_manifest.toml").read_text(encoding="utf-8")
         )
-        self.assertEqual("0.9.3", manifest["version"])
+        self.assertEqual("1.0.0", manifest["version"])
         source = (REPOSITORY / "properties.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         schema_value = next(
@@ -48,7 +48,7 @@ class RoughnessMilestoneTests(unittest.TestCase):
         operators = (REPOSITORY / "operators" / "images.py").read_text(encoding="utf-8")
         ui = (REPOSITORY / "ui" / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("generate_atlas_textures", operators)
-        self.assertIn("inspect_selected_texture_transfers", operators)
+        self.assertIn("complete_preflight.transfer_preflights", operators)
         self.assertIn("definition.property_name", operators)
         self.assertIn("Missing Texture Sources", operators)
         self.assertIn("definition.property_name", ui)

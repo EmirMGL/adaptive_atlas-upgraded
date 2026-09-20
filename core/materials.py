@@ -1,10 +1,10 @@
-"""Read-only Principled material analysis through Adaptive Atlas 0.7.2.
+"""Read-only Principled material analysis.
 
 The analyzer discovers only deterministic Image Texture paths that the V1
 transfer pipeline can consume later. It never creates nodes or images and it
 does not evaluate procedural, constant-only, vertex-color, or arbitrary shader
-graphs. Tangent Normal discovery additionally recognizes the four explicit
-image-backed paths accepted by 0.5.3, while rejecting Bump Height processing
+graphs. Tangent Normal discovery additionally recognizes four explicit
+image-backed paths, while rejecting Bump Height processing
 that direct image transfer cannot reproduce. The implementation is duck typed
 so graph decisions can be tested in ordinary Python as well as exercised
 against Blender data-blocks.
@@ -12,9 +12,16 @@ against Blender data-blocks.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from math import isfinite
 from typing import Iterable
+
+from .runtime_cache import runtime_identity, runtime_revision
+
+
+_MATERIAL_ANALYSIS_CACHE_LIMIT = 256
+_MATERIAL_ANALYSIS_CACHE = OrderedDict()
 
 from ..utils.blender_compat import material_has_node_tree
 
@@ -1334,10 +1341,76 @@ def analyze_object_materials(obj) -> ObjectMaterialAnalysis:
     return ObjectMaterialAnalysis(object_name, material_names, records, issues)
 
 
+def _material_cache_dependencies(obj, analysis=None) -> tuple:
+    """Return Blender IDs whose depsgraph revisions govern cached analysis."""
+    dependencies = [obj, getattr(obj, "data", None)]
+    for slot in getattr(obj, "material_slots", ()):
+        material = getattr(slot, "material", None)
+        dependencies.extend((material, getattr(material, "node_tree", None)))
+    if analysis is not None:
+        dependencies.extend(
+            record.image for record in analysis.channels if record.image is not None
+        )
+    unique = {}
+    for value in dependencies:
+        identity = runtime_identity(value)
+        if identity:
+            unique.setdefault(identity, value)
+    return tuple(unique.values())
+
+
+def _material_cache_signature(obj, dependencies: tuple) -> tuple:
+    allocation = getattr(obj, "adaptive_atlas", None)
+    return (
+        str(getattr(obj, "name", "")),
+        str(getattr(allocation, "source_uv_layer", "") or ""),
+        tuple(runtime_revision(value) for value in dependencies),
+        tuple(
+            runtime_identity(getattr(slot, "material", None))
+            for slot in getattr(obj, "material_slots", ())
+        ),
+    )
+
+
+def cached_analyze_object_materials(obj) -> ObjectMaterialAnalysis:
+    """Return depsgraph-invalidated read-only analysis for a Blender object.
+
+    Duck-typed test objects have no Blender pointer and deliberately bypass the
+    cross-call cache, so callers outside Blender never receive stale fixtures.
+    """
+    identity = runtime_identity(obj)
+    if not identity:
+        return analyze_object_materials(obj)
+    cached = _MATERIAL_ANALYSIS_CACHE.get(identity)
+    if cached is not None:
+        signature, dependencies, analysis = cached
+        try:
+            current = _material_cache_signature(obj, dependencies)
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            current = None
+        if current == signature:
+            _MATERIAL_ANALYSIS_CACHE.move_to_end(identity)
+            return analysis
+
+    analysis = analyze_object_materials(obj)
+    dependencies = _material_cache_dependencies(obj, analysis)
+    signature = _material_cache_signature(obj, dependencies)
+    _MATERIAL_ANALYSIS_CACHE[identity] = (signature, dependencies, analysis)
+    _MATERIAL_ANALYSIS_CACHE.move_to_end(identity)
+    while len(_MATERIAL_ANALYSIS_CACHE) > _MATERIAL_ANALYSIS_CACHE_LIMIT:
+        _MATERIAL_ANALYSIS_CACHE.popitem(last=False)
+    return analysis
+
+
+def clear_material_analysis_cache() -> None:
+    """Release all non-persistent material-analysis cache entries."""
+    _MATERIAL_ANALYSIS_CACHE.clear()
+
+
 def analyze_participating_materials(scene) -> tuple[ObjectMaterialAnalysis, ...]:
     """Analyze participating mesh objects in Scene order without mutation."""
     return tuple(
-        analyze_object_materials(obj)
+        cached_analyze_object_materials(obj)
         for obj in getattr(scene, "objects", ())
         if getattr(obj, "type", None) == "MESH"
         and bool(getattr(getattr(obj, "adaptive_atlas", None), "enabled", False))

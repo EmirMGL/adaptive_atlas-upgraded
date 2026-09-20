@@ -24,6 +24,59 @@ NO_MOVABLE_PACK_MESSAGE = (
 )
 
 
+class _PackProgressFeedback:
+    """Main-thread Blender-native progress without changing pack execution."""
+
+    def __init__(self, context):
+        self.window_manager = getattr(context, "window_manager", None)
+        self.workspace = getattr(context, "workspace", None)
+
+    def __enter__(self):
+        begin = getattr(self.window_manager, "progress_begin", None)
+        status = getattr(self.workspace, "status_text_set", None)
+        try:
+            if callable(begin):
+                begin(0, 100)
+            if callable(status):
+                status("Adaptive Atlas: preparing deterministic pack…")
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            pass
+        return self
+
+    def update(self, done, total, label):
+        update = getattr(self.window_manager, "progress_update", None)
+        status = getattr(self.workspace, "status_text_set", None)
+        try:
+            if callable(update):
+                update(100.0 * done / max(1, total))
+            if callable(status):
+                status(f"Adaptive Atlas: {label} ({done}/{max(1, total)})")
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            pass
+
+    def __exit__(self, _error_type, _error, _traceback):
+        end = getattr(self.window_manager, "progress_end", None)
+        status = getattr(self.workspace, "status_text_set", None)
+        try:
+            if callable(end):
+                end()
+            if callable(status):
+                status(None)
+        except (AttributeError, ReferenceError, RuntimeError, TypeError):
+            pass
+        return False
+
+
+def run_scene_pack_with_feedback(context, **kwargs) -> PackOperationResult:
+    """Run the canonical pack with visible status/progress on Blender's UI."""
+    with _PackProgressFeedback(context) as feedback:
+        return run_scene_pack_result(
+            context.scene,
+            progress_callback=feedback.update,
+            **kwargs,
+        )
+
+
 class PackOperationStatus(str, Enum):
     MUTATED = "MUTATED"
     NO_OP = "NO_OP"
@@ -245,6 +298,7 @@ def _build_candidate_layout(
     scope_objects=None,
     include_manual: bool = False,
     resolution_overrides=None,
+    progress_callback=None,
 ):
     project = scene.adaptive_atlas
     objects = _participating_mesh_objects(scene)
@@ -301,6 +355,7 @@ def _build_candidate_layout(
         movable_requests,
         fixed_allocations,
         default_cell_size=project.default_cell_size,
+        progress_callback=progress_callback,
     )
     return result, owners, None
 
@@ -311,6 +366,7 @@ def run_scene_pack_result(
     scope_objects=None,
     include_manual: bool = False,
     resolution_overrides=None,
+    progress_callback=None,
 ) -> PackOperationResult:
     """Run one transactional pack and distinguish no work from failure."""
     project = scene.adaptive_atlas
@@ -343,6 +399,7 @@ def run_scene_pack_result(
         scope_objects=scope_objects,
         include_manual=include_manual,
         resolution_overrides=resolution_overrides,
+        progress_callback=progress_callback,
     )
 
     if preflight_error:
@@ -450,8 +507,8 @@ def _run_transactional_pack(
 
     before = begin_atlas_transaction(context.scene)
     scope = None if pack_all else _selected_participating_objects(context)
-    result = run_scene_pack_result(
-        context.scene,
+    result = run_scene_pack_with_feedback(
+        context,
         scope_objects=scope,
         include_manual=bool(getattr(operator, "include_manual", False)),
     )
@@ -1183,8 +1240,8 @@ class ADAPTIVEATLAS_OT_pack_new_only(bpy.types.Operator):
             self.report({"INFO"}, "No new unallocated Atlas objects to pack.")
             return {"CANCELLED"}
         before = begin_atlas_transaction(context.scene)
-        result = run_scene_pack_result(
-            context.scene,
+        result = run_scene_pack_with_feedback(
+            context,
             scope_objects=new_objects,
             # A MANUAL object without an allocation has no placement to
             # preserve. This opt-in lets Pack New Only give it its first leaf.

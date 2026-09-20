@@ -1,4 +1,4 @@
-"""Read-only source UV inspection for Adaptive Atlas 0.3.1.
+"""Read-only source UV inspection for Adaptive Atlas.
 
 This module deliberately contains no UV creation or transformation code. It
 reads Blender mesh data through a small duck-typed adapter so the analysis
@@ -7,12 +7,17 @@ math can also be regression-tested outside Blender.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from math import isfinite
 from typing import Iterable, Sequence
 
+from .runtime_cache import runtime_identity, runtime_revision
+
 
 UV_EPSILON = 1.0e-7
+_SOURCE_UV_ANALYSIS_CACHE_LIMIT = 256
+_SOURCE_UV_ANALYSIS_CACHE = OrderedDict()
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,10 +416,50 @@ def analyze_source_uv(obj) -> SourceUVAnalysis:
     )
 
 
+def _source_uv_cache_signature(obj) -> tuple:
+    mesh = getattr(obj, "data", None)
+    allocation = getattr(obj, "adaptive_atlas", None)
+    return (
+        str(getattr(obj, "name", "")),
+        str(getattr(allocation, "source_uv_layer", "") or ""),
+        runtime_revision(obj),
+        runtime_revision(mesh),
+        available_uv_layer_names(mesh) if mesh is not None else (),
+        active_uv_layer_name(mesh) if mesh is not None else None,
+        render_uv_layer_name(mesh) if mesh is not None else None,
+    )
+
+
+def cached_analyze_source_uv(obj) -> SourceUVAnalysis:
+    """Return depsgraph-invalidated Source UV analysis for Blender objects."""
+    identity = runtime_identity(obj)
+    if not identity:
+        return analyze_source_uv(obj)
+    try:
+        signature = _source_uv_cache_signature(obj)
+    except (AttributeError, ReferenceError, RuntimeError, TypeError):
+        return analyze_source_uv(obj)
+    cached = _SOURCE_UV_ANALYSIS_CACHE.get(identity)
+    if cached is not None and cached[0] == signature:
+        _SOURCE_UV_ANALYSIS_CACHE.move_to_end(identity)
+        return cached[1]
+    analysis = analyze_source_uv(obj)
+    _SOURCE_UV_ANALYSIS_CACHE[identity] = (signature, analysis)
+    _SOURCE_UV_ANALYSIS_CACHE.move_to_end(identity)
+    while len(_SOURCE_UV_ANALYSIS_CACHE) > _SOURCE_UV_ANALYSIS_CACHE_LIMIT:
+        _SOURCE_UV_ANALYSIS_CACHE.popitem(last=False)
+    return analysis
+
+
+def clear_source_uv_analysis_cache() -> None:
+    """Release all non-persistent Source UV analysis cache entries."""
+    _SOURCE_UV_ANALYSIS_CACHE.clear()
+
+
 def analyze_participating_objects(scene) -> tuple[SourceUVAnalysis, ...]:
     """Analyze every participating mesh in scene order without changing it."""
     return tuple(
-        analyze_source_uv(obj)
+        cached_analyze_source_uv(obj)
         for obj in getattr(scene, "objects", ())
         if getattr(obj, "type", None) == "MESH"
         and bool(getattr(getattr(obj, "adaptive_atlas", None), "enabled", False))

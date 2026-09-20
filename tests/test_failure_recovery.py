@@ -185,7 +185,7 @@ class Milestone093BoundaryTests(unittest.TestCase):
         manifest = (ROOT / "blender_manifest.toml").read_text(encoding="utf-8")
         properties = (ROOT / "properties.py").read_text(encoding="utf-8")
         helper = ROOT / "scripts" / "blender_acceptance_0_9_3.py"
-        self.assertIn('version = "0.9.3"', manifest)
+        self.assertIn('version = "1.0.0"', manifest)
         self.assertIn("PROJECT_DATA_SCHEMA_VERSION = 5", properties)
         self.assertTrue(helper.is_file())
         source = helper.read_text(encoding="utf-8")
