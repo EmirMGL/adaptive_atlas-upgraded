@@ -1,4 +1,8 @@
-# Adaptive Atlas 1.0.0
+# Adaptive Atlas
+
+**Mixed-resolution texture atlas creation for Blender 4.2+** · Version 1.0.0 · GPL-3.0-or-later
+
+[Download Adaptive Atlas 1.0.0 (ZIP)](dist/adaptive_atlas-1.0.0.zip) · [User guide](USER_GUIDE.md) · [Changelog](CHANGELOG.md)
 
 Adaptive Atlas is a Blender extension for making a shared, mixed-resolution texture atlas from multiple mesh objects. Choose each object's square pixel resolution, pack or place it in one editable layout, and use that layout for generated UVs and texture maps.
 
@@ -11,6 +15,8 @@ Adaptive Atlas is a Blender extension for making a shared, mixed-resolution text
 - Shared generated atlas material, separate non-destructive output objects, and local PNG/TIFF map saving.
 
 ## Install
+
+Download the [1.0.0 extension ZIP](dist/adaptive_atlas-1.0.0.zip); you do not need to clone or build the repository.
 
 In Blender 4.2 or newer, open **Edit > Preferences > Get Extensions**, choose **Install from Disk** from the upper-right menu, select the Adaptive Atlas ZIP, and enable the extension if prompted. Open **3D View > Sidebar (`N`) > Adaptive Atlas**.
 
@@ -25,6 +31,16 @@ In Blender 4.2 or newer, open **Edit > Preferences > Get Extensions**, choose **
 In Object Mode, **Alt+D** opens the Quick Pie, **Alt+E** runs Atlas Undo, and **Alt+R** runs Atlas Redo. Key assignments can be changed in Blender preferences.
 
 For settings, editor controls, UV/material requirements, production workflows, and troubleshooting, see the [User Guide](USER_GUIDE.md).
+
+## Source code and contributions
+
+Adaptive Atlas is maintained by [EmirMGL](https://github.com/EmirMGL). Contributions, reproducible bug reports, and suggestions for texture-atlas workflows are welcome.
+
+- `core/` — allocation, UV generation, texture baking, and output management.
+- `editor/`, `operators/`, `ui/` — atlas editing and Blender integration.
+- `tests/` and `scripts/` — regression tests and Blender acceptance checks.
+
+For a bug report, include the Blender version, extension version, steps to reproduce, and expected versus actual behavior. Use the [bug report template](BUG_REPORT.md) and avoid sharing sensitive project files. For code changes, describe the problem and the proposed fix, and include relevant regression coverage where practical.
 
 ## Compatibility, privacy, and license
 
